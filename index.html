@@ -1288,7 +1288,8 @@ const View={ osmd:null, ok:false, pos:[], idx:-1, cache:new Map(), colored:[], z
       this.osmd=new lib.OpenSheetMusicDisplay(host,{autoResize:true,backend:"svg",drawTitle:false,drawCredits:false,drawPartNames:false,followCursor:false,defaultFontFamily:"Times New Roman",cursorsOptions:[{type:0,color:"#5262E6",alpha:.3,follow:false}]});
       this.rehearsals=score.rehearsals||[];
       try{ const r=this.osmd.EngravingRules; if(r){ if("RehearsalMarkFontSize" in r) r.RehearsalMarkFontSize=12; } }catch(e){}
-      const draw=this.osmd.render.bind(this.osmd); this.osmd.render=(...a)=>{ const out=draw(...a); try{ this.restyle(); this.keepTextInside(); }catch(e){ console.warn("restyle",e); } this.boxes=null; if(this.ok&&S.score) setTimeout(applyDim,0); return out; };
+      const draw=this.osmd.render.bind(this.osmd); this.osmd.render=(...a)=>{ const out=draw(...a); try{ this.restyle(); this.keepTextInside(); this.hueChords(); }catch(e){ console.warn("restyle",e); } this.boxes=null; if(this.ok&&S.score) setTimeout(applyDim,0); return out; };
+      try{ const doc=new DOMParser().parseFromString(xml,"text/xml"), part=doc.querySelector("part"); this.hcol=part?[...part.children].filter(x=>x.tagName==="measure").map(m=>[...m.getElementsByTagName("harmony")].map(h=>h.getAttribute("color")||"")):[]; }catch(e){ this.hcol=[]; }
       await this.osmd.load(xml); this.osmd.Zoom=this.zoom; this.osmd.render();
       const c=this.osmd.cursor; c.show(); c.reset();
       let guard=0; while(!c.Iterator.EndReached&&guard++<200000){ this.pos.push({q:c.Iterator.currentTimeStamp.RealValue*4,m:c.Iterator.CurrentMeasureIndex}); c.next(); }
@@ -1296,6 +1297,17 @@ const View={ osmd:null, ok:false, pos:[], idx:-1, cache:new Map(), colored:[], z
       c.reset(); this.idx=0; this.ok=true; this.calibrate(score);
       $("#paperMsg").hidden=true;
     }catch(e){ console.error(e); $("#paperMsg").hidden=false; $("#paperMsg").textContent=(e&&e.message)||"Couldn't draw this score."; this.ok=false; }
+  },
+  /* Chord symbols coloured in the MusicXML (<harmony color>): OSMD ignores that, so paint the drawn labels. */
+  hueChords(){
+    const L=this.hcol; if(!L||!L.some(x=>x.some(Boolean))) return;
+    const ML=this.osmd.GraphicSheet&&this.osmd.GraphicSheet.MeasureList; if(!ML) return;
+    ML.forEach((staves,mi)=>{ const cols=L[mi]; if(!cols||!cols.some(Boolean)) return; const gcs=[];
+      for(const gm of staves||[]) if(gm) for(const se of gm.staffEntries||[]) for(const gc of se.graphicalChordContainers||[]) gcs.push([se.relInMeasureTimestamp?se.relInMeasureTimestamp.RealValue:0,gc]);
+      gcs.sort((a,b)=>a[0]-b[0]);
+      gcs.forEach(([,gc],k)=>{ const c=cols[k], n=gc.GraphicalLabel&&gc.GraphicalLabel.SVGNode; if(!c||!n) return;
+        [n,...n.querySelectorAll("*")].forEach(x=>{ x.setAttribute("fill",c); x.style.fill=c; }); });
+    });
   },
   /* Make score text read like MuseScore: serif throughout, rehearsal marks bold in a box and kept clear of other text. */
   restyle(){
