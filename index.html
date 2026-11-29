@@ -1287,7 +1287,9 @@ const View={ osmd:null, ok:false, pos:[], idx:-1, cache:new Map(), colored:[], z
       const lib=await getOSMD();
       this.osmd=new lib.OpenSheetMusicDisplay(host,{autoResize:true,backend:"svg",drawTitle:false,drawCredits:false,drawPartNames:false,followCursor:false,defaultFontFamily:"Times New Roman",cursorsOptions:[{type:0,color:"#5262E6",alpha:.3,follow:false}]});
       this.rehearsals=score.rehearsals||[];
-      try{ const r=this.osmd.EngravingRules; if(r){ if("RehearsalMarkFontSize" in r) r.RehearsalMarkFontSize=12; } }catch(e){}
+      try{ const r=this.osmd.EngravingRules; if(r){ if("RehearsalMarkFontSize" in r) r.RehearsalMarkFontSize=12;
+        if(r.ChordSymbolLabelTexts&&r.ChordSymbolLabelTexts.forEach){ const fix=[]; r.ChordSymbolLabelTexts.forEach((k,v)=>{ if(v==="maj6") fix.push(k); }); fix.forEach(k=>r.ChordSymbolLabelTexts.setValue(k,"6")); }
+        if(r.resetChordAccidentalTexts&&r.ChordAccidentalTexts) r.resetChordAccidentalTexts(r.ChordAccidentalTexts,true); } }catch(e){}
       const draw=this.osmd.render.bind(this.osmd); this.osmd.render=(...a)=>{ const out=draw(...a); try{ this.restyle(); this.keepTextInside(); this.hueChords(); }catch(e){ console.warn("restyle",e); } this.boxes=null; if(this.ok&&S.score) setTimeout(applyDim,0); return out; };
       try{ const doc=new DOMParser().parseFromString(xml,"text/xml"), part=doc.querySelector("part"); this.hcol=part?[...part.children].filter(x=>x.tagName==="measure").map(m=>[...m.getElementsByTagName("harmony")].map(h=>h.getAttribute("color")||"")):[]; }catch(e){ this.hcol=[]; }
       await this.osmd.load(xml); this.osmd.Zoom=this.zoom; this.osmd.render();
