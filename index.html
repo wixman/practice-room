@@ -214,6 +214,11 @@ label.field input,label.field select{color:var(--ink);font-weight:400;font-size:
 .tempo .val small{display:block;font:500 11px var(--f-body);color:var(--muted)}
 .scorewrap{flex:1;min-height:0;overflow:auto;padding:4px max(16px,env(safe-area-inset-right,0px)) 12px max(16px,env(safe-area-inset-left,0px))}
 .paper{background:var(--paper);border:1px solid var(--paper-line);border-radius:14px;box-shadow:var(--shadow);min-height:200px;padding:10px 0;max-width:1400px;margin:0 auto;position:relative;color:#111}
+.sheethead{padding:26px 48px 4px;text-align:center;font-family:"Times New Roman",Times,serif;color:#111}
+.sheethead h1{margin:0;font-family:"Times New Roman",Times,serif;font-weight:400;font-size:30px;line-height:1.2;letter-spacing:0}
+.sheethead .unit{display:block;margin-bottom:6px;font:600 11px/1 system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#8a6a1e}
+.sheethead p{max-width:62ch;margin:12px auto 0;font-size:17px;line-height:1.5;font-style:italic;color:#333;text-wrap:pretty}
+@media (max-width:760px){ .sheethead{padding:18px 16px 2px} .sheethead h1{font-size:22px} .sheethead p{font-size:15px} }
 .paper .msg{padding:40px 24px;text-align:center;color:#555}
 #osmd{width:100%;position:relative}
 #osmd .imp{position:absolute;pointer-events:none;z-index:1;background:color-mix(in srgb,var(--accent,#5262E6) 7%,transparent);border-top:2px dashed color-mix(in srgb,var(--accent,#5262E6) 45%,transparent)}
@@ -529,7 +534,7 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
     </div>
     <div class="learnbar" id="learnBar" hidden></div>
     <div class="scorewrap" id="scoreWrap">
-      <div class="paper" id="paper"><div id="osmd"></div><div class="msg" id="paperMsg">Loading notation…</div><div class="countin" id="countIn" hidden></div></div>
+      <div class="paper" id="paper"><div class="sheethead" id="sheetHead"></div><div id="osmd"></div><div class="msg" id="paperMsg">Loading notation…</div><div class="countin" id="countIn" hidden></div></div>
     </div>
     <div class="kbdwrap" id="kbdWrap" hidden><div class="kbd" aria-hidden="true"><div class="keys" id="kbd"></div></div></div>
     <div class="strip" id="strip"></div>
@@ -1280,7 +1285,7 @@ const View={ osmd:null, ok:false, pos:[], idx:-1, cache:new Map(), colored:[], z
     const host=$("#osmd"); host.innerHTML=""; $("#paperMsg").hidden=false; $("#paperMsg").textContent="Loading notation…";
     try{
       const lib=await getOSMD();
-      this.osmd=new lib.OpenSheetMusicDisplay(host,{autoResize:true,backend:"svg",drawTitle:true,drawCredits:false,drawPartNames:false,followCursor:false,defaultFontFamily:"Times New Roman",cursorsOptions:[{type:0,color:"#5262E6",alpha:.3,follow:false}]});
+      this.osmd=new lib.OpenSheetMusicDisplay(host,{autoResize:true,backend:"svg",drawTitle:false,drawCredits:false,drawPartNames:false,followCursor:false,defaultFontFamily:"Times New Roman",cursorsOptions:[{type:0,color:"#5262E6",alpha:.3,follow:false}]});
       this.rehearsals=score.rehearsals||[];
       try{ const r=this.osmd.EngravingRules; if(r){ if("RehearsalMarkFontSize" in r) r.RehearsalMarkFontSize=12; } }catch(e){}
       const draw=this.osmd.render.bind(this.osmd); this.osmd.render=(...a)=>{ const out=draw(...a); try{ this.restyle(); this.keepTextInside(); }catch(e){ console.warn("restyle",e); } this.boxes=null; if(this.ok&&S.score) setTimeout(applyDim,0); return out; };
@@ -2118,7 +2123,7 @@ async function openPiece(p,mode){
   S.mode=mode||"practice"; S.hands=p.settings.hands||"B"; if(S.hands!=="B"&&!sc.hands.includes(S.hands)) S.hands="B";
   S.learnDelta=0; S.tempoPct=p.settings.tempoPct||100; S.swing=!!p.settings.swing; S.band=!!p.settings.band; if(S.band) Band.load(); S.from=1; S.to=sc.measures.length;
   $("#pTitle").textContent=p.title;
-  { const b=$("#pBlurb"); b.hidden=!p.blurb; b.innerHTML=p.blurb?(p.unit?`<span class="unit">${esc(p.unit)}</span>`:"")+esc(p.blurb):""; }
+  $("#sheetHead").innerHTML=(p.unit?`<span class="unit">${esc(p.unit)}</span>`:"")+`<h1>${esc(p.title)}</h1>`+(p.blurb?`<p>${esc(p.blurb)}</p>`:""); // the score's own heading, with the exercise notes printed under it
   const ri=S.routine?S.routine.ids.indexOf(p.id):-1; $("#nextBtn").hidden=!(S.routine&&ri>-1&&ri<S.routine.ids.length-1);
   if(S.routine&&ri>-1) $("#nextBtn").textContent=`Next in ${S.routine.col.name} (${ri+2}/${S.routine.ids.length}) ›`;
   $("#barFrom").max=$("#barTo").max=sc.measures.length; $("#barFrom").value=1; $("#barTo").value=sc.measures.length;
