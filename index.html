@@ -196,6 +196,12 @@ label.field input,label.field select{color:var(--ink);font-weight:400;font-size:
 .player{flex:1;display:flex;flex-direction:column;min-height:0}
 .deck{padding-block:4px 12px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:12px}
 .deckrow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.pblurb{margin:2px 0 0;max-width:72ch;font-size:14.5px;line-height:1.5;color:var(--ink-2,var(--muted))}
+.pblurb .unit{display:inline-block;margin-right:8px;font:600 11px var(--f-mono);letter-spacing:.04em;text-transform:uppercase;color:var(--accent-text)}
+.piece .blurb{margin:4px 0 0;font-size:13px;line-height:1.45;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.unithead{grid-column:1/-1;display:flex;align-items:baseline;gap:10px;margin:14px 2px 0;font-size:15px}
+.unithead:first-child{margin-top:0}
+.unithead .num{font:500 12px var(--f-mono);color:var(--muted)}
 .deckrow h2{font-size:26px;font-weight:800;min-width:0;overflow-wrap:anywhere}
 .console{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:10px;box-shadow:var(--shadow)}
 .group{display:flex;align-items:center;gap:6px}
@@ -476,6 +482,7 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
         <div class="spacer"></div>
         <button class="btn small" id="nextBtn" type="button" hidden>Next piece ›</button>
       </div>
+      <p class="pblurb" id="pBlurb" hidden></p>
       <div class="console">
         <div class="seg" role="group" aria-label="Mode">
           <button type="button" data-mode="practice" aria-pressed="true">Practice</button>
@@ -1568,8 +1575,11 @@ function renderLibrary(){
   const tags=[...new Set(S.pieces.flatMap(p=>p.tags||[]))].sort();
   $("#tagChips").innerHTML=tags.length?tags.map(t=>`<button class="chip" data-tag="${esc(t)}" aria-pressed="${v.tag===t}">${esc(t)}</button>`).join(""):"";
   const manual= col&&v.sort==="manual"&&!v.q&&!v.tag&&!S.selecting;
-  if(!S.selecting){ const d=arr.filter(pieceDone); if(d.length&&d.length<arr.length){ const ds=new Set(d); arr.splice(0,arr.length,...arr.filter(p=>!ds.has(p)),...d); } }
+  const units= col&&v.sort==="manual"&&!v.q&&!v.tag&&arr.some(p=>p.unit); // a course: keep its order, show unit headings
+  if(!S.selecting&&!units){ const d=arr.filter(pieceDone); if(d.length&&d.length<arr.length){ const ds=new Set(d); arr.splice(0,arr.length,...arr.filter(p=>!ds.has(p)),...d); } }
+  const unitTally={}; if(units) for(const p of arr){ const u=p.unit||""; const t=unitTally[u]||(unitTally[u]={n:0,d:0}); t.n++; if(pieceDone(p)) t.d++; }
   $("#pieceList").innerHTML= arr.length? arr.map((p,i)=>{
+      const uh= units&&p.unit&&(i===0||arr[i-1].unit!==p.unit) ? `<h3 class="unithead">${esc(p.unit)}<span class="num">${unitTally[p.unit].d}/${unitTally[p.unit].n} done</span></h3>` : "";
       const b=bestRun(p), any=bestRun(p,{fullOnly:false});
       let stars=b?starsFor(b.score):0, shown=b||any;
       let best= b?`Best ${b.score}%`: any?`Best ${any.score}% <span title="Stars count for full runs, both hands, 100% tempo">(${any.full?"":"section, "}${any.hands==="B"?"":any.hands==="R"?"right hand, ":"left hand, "}${any.tempoPct}% tempo)</span>`:"No scored runs yet";
@@ -1581,11 +1591,12 @@ function renderLibrary(){
         ? `<div class="reorder"><button type="button" data-move="-1" aria-label="Move up" ${i===0?"disabled":""}>▲</button><button type="button" data-move="1" aria-label="Move down" ${i===arr.length-1?"disabled":""}>▼</button></div>`
         : pieceDone(p) ? `<div class="badge donemedal" title="Completed">${medalSVG("Gold",true,40)}<span>Done</span></div>`
         : `<div class="badge"><div class="ring ${stars===3?"gold":""} ${shown?"":"none"}" style="--p:${shown?shown.score:0}"><b>${shown?shown.score+"<small>%</small>":"—"}</b></div>${starsHTML(stars)}</div>`;
-      return `<article class="piece ${stars===3?"gold":""} ${pieceDone(p)?"done":""} ${S.sel.has(p.id)?"sel":""}" data-id="${p.id}" ${S.selecting?`role="checkbox" aria-checked="${S.sel.has(p.id)}" tabindex="0"`:""}>
+      return uh+`<article class="piece ${stars===3?"gold":""} ${pieceDone(p)?"done":""} ${S.sel.has(p.id)?"sel":""}" data-id="${p.id}" ${S.selecting?`role="checkbox" aria-checked="${S.sel.has(p.id)}" tabindex="0"`:""}>
         ${ring}
         <div style="min-width:0">
           ${p.sample?'<div class="sample">Sample piece</div>':""}
           <button type="button" class="t" data-open="${isSong(p)?"play":"learn"}" title="${isSong(p)?"Open in Play mode":"Open in Learn mode"}">${esc(p.title)}</button>
+          ${p.blurb?`<p class="blurb">${esc(p.blurb)}</p>`:""}
           <div class="meta"><span>${best}</span><span>${ago(p.lastPlayed)}</span></div>
           <div class="meta">${(()=>{ const info=sectionCount(p); if(info===null){ fillSectionCounts(); return ""; } if(!info.sections) return "";
               const n=info.sections, total=info.total, e=p.learn?Object.entries(p.learn.cells||{}).filter(([k,c])=>c.earned&&info.keys.has(k)).length:0;
@@ -1739,6 +1750,8 @@ async function importBook(d){
     const p=old||{id:uid(),added:Date.now()+count,attempts:[],lastPlayed:null,plays:0,settings:{}};
     Object.assign(p,{title:it.title||sc.title||"Untitled",fileName:(it.title||"piece")+".musicxml",xml:it.xml,xmlRev:uid(),tags:[...new Set([...(p.tags||[]),...(d.tags||[]),...(it.tags||[])])]});
     if(it.kind) p.kind=it.kind==="song"?"song":"exercise";
+    if(it.blurb) p.blurb=String(it.blurb); else delete p.blurb;
+    if(it.unit) p.unit=String(it.unit); else delete p.unit;
     if(Array.isArray(it.improv)) p.improv=normRanges(it.improv.filter(r=>Array.isArray(r)&&r.length===2).map(r=>[+r[0],+r[1]]));
     p.settings={...(p.settings||{})}; if(it.bpm) p.settings.bpm=it.bpm; if(it.swing!=null) p.settings.swing=!!it.swing;
     if(it.midi&&it.midi.b64){ p.midi=it.midi; p.midiRev=uid(); p.settings.useMidi=true; }
@@ -2105,6 +2118,7 @@ async function openPiece(p,mode){
   S.mode=mode||"practice"; S.hands=p.settings.hands||"B"; if(S.hands!=="B"&&!sc.hands.includes(S.hands)) S.hands="B";
   S.learnDelta=0; S.tempoPct=p.settings.tempoPct||100; S.swing=!!p.settings.swing; S.band=!!p.settings.band; if(S.band) Band.load(); S.from=1; S.to=sc.measures.length;
   $("#pTitle").textContent=p.title;
+  { const b=$("#pBlurb"); b.hidden=!p.blurb; b.innerHTML=p.blurb?(p.unit?`<span class="unit">${esc(p.unit)}</span>`:"")+esc(p.blurb):""; }
   const ri=S.routine?S.routine.ids.indexOf(p.id):-1; $("#nextBtn").hidden=!(S.routine&&ri>-1&&ri<S.routine.ids.length-1);
   if(S.routine&&ri>-1) $("#nextBtn").textContent=`Next in ${S.routine.col.name} (${ri+2}/${S.routine.ids.length}) ›`;
   $("#barFrom").max=$("#barTo").max=sc.measures.length; $("#barFrom").value=1; $("#barTo").value=sc.measures.length;
