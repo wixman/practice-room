@@ -205,6 +205,10 @@ label.field input,label.field select{color:var(--ink);font-weight:400;font-size:
 .deckrow h2{font-size:26px;font-weight:800;min-width:0;overflow-wrap:anywhere}
 .console{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:22px;padding:10px;box-shadow:var(--shadow)}
 .group{display:flex;align-items:center;gap:6px}
+#secSel{font:inherit;font-size:13px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 6px;max-width:150px}
+#tgLoop{height:32px;padding:0 10px}
+#barsGroup{flex-wrap:wrap;row-gap:8px}
+@media (max-width:520px){#barsGroup input[type=number]{width:52px}#secSel{max-width:130px}}
 .group .lbl{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.1em;padding-left:4px}
 .vsep{width:1px;align-self:stretch;background:var(--line);margin:4px 2px}
 .tempo{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;background:var(--surface);padding:2px}
@@ -506,9 +510,11 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
           <button type="button" id="tUp" aria-label="Faster">+</button>
         </div>
         <div class="group" id="barsGroup"><span class="lbl">Bars</span>
+          <select id="secSel" aria-label="Section"></select>
           <input type="number" id="barFrom" min="1" value="1" inputmode="numeric" aria-label="First bar">
           <span class="note">to</span>
           <input type="number" id="barTo" min="1" value="1" inputmode="numeric" aria-label="Last bar">
+          <button class="toggle" type="button" id="tgLoop" aria-pressed="false" title="Go straight back to the first bar when you reach the end">Loop</button>
         </div>
         <div class="optwrap">
           <button class="btn small" type="button" id="optBtn" aria-expanded="false" aria-controls="optsPanel">Options<span class="optcount num" id="optCount"></span><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
@@ -2140,11 +2146,12 @@ async function openPiece(p,mode){
   $("#sheetHead").innerHTML=(p.unit?`<span class="unit">${esc(p.unit)}</span>`:"")+`<h1>${esc(p.title)}</h1>`+(p.blurb?`<p>${esc(p.blurb)}</p>`:""); // the score's own heading, with the exercise notes printed under it
   const ri=S.routine?S.routine.ids.indexOf(p.id):-1; $("#nextBtn").hidden=!(S.routine&&ri>-1&&ri<S.routine.ids.length-1);
   if(S.routine&&ri>-1) $("#nextBtn").textContent=`Next in ${S.routine.col.name} (${ri+2}/${S.routine.ids.length}) ›`;
-  $("#barFrom").max=$("#barTo").max=sc.measures.length; $("#barFrom").value=1; $("#barTo").value=sc.measures.length;
+  S.loop=!!p.settings.loop; const rg=p.settings.range; if(rg&&rg[0]>=1&&rg[1]<=sc.measures.length&&rg[0]<=rg[1]){ S.from=rg[0]; S.to=rg[1]; }
+  $("#barFrom").max=$("#barTo").max=sc.measures.length; $("#barFrom").value=S.from; $("#barTo").value=S.to; fillSecSel();
   if(S.mode==="learn") setupLearn(); renderLearn();
   showView("player"); syncControls(); idleStrip();
   await View.load(unrolled(p.xml).xml,sc);
-  if(S.mode==="learn"&&View.ok) View.goQ(sc.measures[S.from-1].q);
+  if(View.ok&&S.from>1) View.goQ(sc.measures[S.from-1].q);
   applyDim();
 }
 function baseBpm(){ return (S.cur.settings&&S.cur.settings.bpm)||baseTempo(S.score); }
@@ -2169,13 +2176,13 @@ function syncControls(){
   $("#tgKbd").setAttribute("aria-pressed",!!S.settings.showKbd); $("#tgKbd").disabled=false; $("#kbdWrap").hidden=!S.settings.showKbd;
   if(!busy) $("#tgBand").disabled=S.mode==="practice";
   const on=[S.metro,S.mine&&S.mode!=="practice",S.other&&S.hands!=="B",S.swing,!!S.settings.showKbd,S.band&&S.mode!=="practice"].filter(Boolean).length; $("#optCount").textContent=on||"";
-  $("#barsGroup").hidden=S.mode==="learn";
+  $("#barsGroup").hidden=S.mode==="learn"; $("#tgLoop").setAttribute("aria-pressed",!!S.loop); if(S.mode!=="learn") syncSecSel();
 }
 function persistPieceSettings(){ const p=S.cur; p.settings={...p.settings,hands:S.hands,tempoPct:S.tempoPct,swing:S.swing,band:!!S.band}; savePiece(p); }
 $$("[data-mode]").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
 function setMode(mode){ const was=S.mode; S.mode=mode;
   if(mode==="learn") setupLearn();
-  else if(was==="learn"){ const p=S.cur; S.tempoPct=p.settings.tempoPct||100; S.from=1; S.to=S.score.measures.length; $("#barFrom").value=1; $("#barTo").value=S.to; }
+  else if(was==="learn"){ const p=S.cur; S.tempoPct=p.settings.tempoPct||100; $("#barFrom").value=S.from; $("#barTo").value=S.to; saveRange(); } // keep the section you were learning
   renderLearn(); syncControls(); idleStrip(); applyDim(); }
 $$("[data-hands]").forEach(b=>b.onclick=()=>{ S.hands=b.dataset.hands; persistPieceSettings(); syncControls(); });
 function nudgeTempo(d){ S.tempoPct=clamp(S.tempoPct+d,25,200);
@@ -2193,7 +2200,20 @@ function bandNote(){ const el=$("#bandNote"); if(!el) return; if(!S.band||!S.sco
     !info.chords.length?"No chords found in this score, so the band has nothing to follow.":
     info.from==="score"?`Following the ${info.chords.length} chord symbols in the score.`:"No chord symbols in this score: following chords worked out from your notes."; }
 Band.onstatus=()=>{ bandNote(); if(Band.status==="ready"&&S.band&&!$("#viewPlayer").hidden) toast("The band is ready"); };
-$("#barFrom").onchange=$("#barTo").onchange=()=>{ const n=S.score.measures.length; let a=clamp(parseInt($("#barFrom").value)||1,1,n), b=clamp(parseInt($("#barTo").value)||n,1,n); if(b<a) b=a; S.from=a; S.to=b; $("#barFrom").value=a; $("#barTo").value=b; if(View.ok) View.goQ(S.score.measures[a-1].q); applyDim(); };
+$("#barFrom").onchange=$("#barTo").onchange=()=>{ const n=S.score.measures.length; let a=clamp(parseInt($("#barFrom").value)||1,1,n), b=clamp(parseInt($("#barTo").value)||n,1,n); if(b<a) b=a; setBars(a,b); };
+function setBars(a,b){ S.from=a; S.to=b; $("#barFrom").value=a; $("#barTo").value=b; syncSecSel(); saveRange(); if(View.ok) View.goQ(S.score.measures[a-1].q); applyDim(); }
+function saveRange(){ const p=S.cur; if(!p||S.mode==="learn") return; const n=S.score.measures.length; p.settings={...p.settings,range:S.from===1&&S.to===n?null:[S.from,S.to]}; savePiece(p); }
+/* the section picker: the same sections Learn uses (yours, if you set them), plus the whole piece */
+function secOptions(){ const n=S.score.measures.length, out=[{a:1,b:n,label:"Whole piece"}];
+  try{ const plan=makeLearnPlan(S.score,S.settings.learnBars||4,S.cur&&S.cur.sections);
+    for(const u of plan.units){ const pre=plan.multi?u.key+": ":"";
+      if(plan.multi) out.push({a:u.from,b:u.to,label:`${u.key}: whole`});
+      u.sections.forEach((x,i)=>{ if(!(x.from===1&&x.to===n)) out.push({a:x.from,b:x.to,label:`${pre}Section ${i+1} (${x.from===x.to?x.from:x.from+"–"+x.to})`}); }); } }catch(e){}
+  const seen=new Set(); return out.filter(o=>{ const k=o.a+"-"+o.b; if(seen.has(k)) return false; seen.add(k); return true; }); }
+function fillSecSel(){ const sel=$("#secSel"); S.secOpts=secOptions(); sel.innerHTML=S.secOpts.map((o,i)=>`<option value="${i}">${esc(o.label)}</option>`).join("")+`<option value="c">Custom bars</option>`; syncSecSel(); }
+function syncSecSel(){ const sel=$("#secSel"); if(!S.secOpts) return; const i=S.secOpts.findIndex(o=>o.a===S.from&&o.b===S.to); sel.value=i>=0?String(i):"c"; }
+$("#secSel").onchange=()=>{ const v=$("#secSel").value; if(v==="c"){ $("#barFrom").focus(); return; } const o=S.secOpts[+v]; if(o) setBars(o.a,o.b); };
+$("#tgLoop").onclick=()=>{ S.loop=!S.loop; const p=S.cur; p.settings={...p.settings,loop:S.loop}; savePiece(p); syncControls(); };
 $("#zoomIn").onclick=()=>{ View.zoom=clamp(+(View.zoom+.1).toFixed(2),.5,2); View.rerender(); };
 $("#zoomOut").onclick=()=>{ View.zoom=clamp(+(View.zoom-.1).toFixed(2),.5,2); View.rerender(); };
 $("#backBtn").onclick=()=>{ stopRun(); setFocus(false); showView("library"); renderLibrary(); };
@@ -2306,6 +2326,7 @@ function startPractice(){
     const best=prevs.length?prevs.reduce((b,a)=>a.score>b.score||(a.score===b.score&&(a.secs||1e9)<(b.secs||1e9))?a:b):null;
     const newBest=best&&(score>best.score||(score===best.score&&att.secs<(best.secs||1e9)));
     recordAttempt(att); const r=S.running; if(r){ r.finished=true; } stopRun();
+    if(S.loop&&!S.cur.sr){ toast(`${score}% · ${wrong} wrong · going round again`); View.clearColors(); loopAgain(startPractice); return; }
     if(srFinish(score,"pace",`<div class="grid num"><div><b>${firstTry}</b><span>First try</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>`)){ View.clearColors(); return; }
     const bestHtml=!best?`<div class="pbest first">First run of these bars</div>`:newBest?`<div class="pbest up">New best! <span>was ${best.score}%${best.secs?` · ${fmtSecs(best.secs)}`:""}</span></div>`:`<div class="pbest">Your best <b class="num">${best.score}%</b>${best.secs?` <span>· ${fmtSecs(best.secs)}</span>`:""}</div>`;
     sheet(`<div class="result"><h2>Practice complete</h2><div class="scorerow"><div class="score num">${score}%</div>${bestHtml}</div><p class="note">of steps played right first time</p>
@@ -2317,6 +2338,8 @@ function startPractice(){
   S.srStarted=Date.now(); S.running={kind:"practice",startedAt:Date.now(),stop(){ MidiIn.listeners.delete(onMidi); }};
   holdWake(); syncControls(); show();
 }
+/* Loop: start the same bars again after a short breath, unless you've pressed Stop, left, or opened a card meanwhile */
+function loopAgain(fn){ const p=S.cur, m=S.mode; setTimeout(()=>{ if(S.running||S.cur!==p||S.mode!==m||!S.loop||$("#viewPlayer").hidden||!$("#scrim").hidden) return; fn(); },700); }
 function fmtSecs(s){ return s>=60?`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`:`${s}s`; }
 
 /* ---------- Play (real-time, scored) and Listen ---------- */
@@ -2380,6 +2403,7 @@ function runTimed(kind,opts={}){
   function qAtRel(t){ let lo=0,hi=qList.length-1,a=0; while(lo<=hi){ const m=(lo+hi)>>1; if(qList[m].t<=t+.03){a=m;lo=m+1;} else hi=m-1; } return qList[a].q; }
   const finish=()=>{ cancelAnimationFrame(raf); const r=S.running; if(r) r.finished=true; stopRun();
     if(kind!=="play"){ idleStrip(); return; }
+    if(guided&&S.loop){ loopAgain(startPlay); return; }
     const total=exp.length; const score=Math.max(0,Math.round(100*(hits-.5*Math.min(extras,total))/total));
     const avg=errs.length?errs.reduce((a,b)=>a+b,0)/errs.length:0;
     if(guided&&hits+extras===0){ toast("Playback finished"); return; }
@@ -2388,6 +2412,7 @@ function runTimed(kind,opts={}){
     const counts= full&&S.hands==="B"&&S.tempoPct>=100&&!guided; const stars=starsFor(score);
     const att={date:Date.now(),mode:"play",score,hands:S.hands,tempoPct:S.tempoPct,full,from:S.from,to:S.to,hits,misses,extras,avgMs:Math.round(avg*1000),guided};
     const prev=bestRun(S.cur); recordAttempt(att);
+    if(S.loop){ toast(`${score}% · ${misses} missed · ${extras} wrong · going round again`); loopAgain(startPlay); return; }
     const newBest= counts&&(!prev||score>prev.score);
     sheet(`<div class="result"><h2>${score>=S.settings.thresholds[2]?"Gold!":score>=S.settings.thresholds[0]?"Nice run":"Keep going"}</h2>
       ${stars===3?`<div class="bigmedal pop starburst">`:""}${starsHTML(stars).replace('class="stars"','class="stars big"')}${stars===3?"</div>":""}<div class="score num">${score}%</div>
@@ -2861,9 +2886,11 @@ function readSetupCode(v){ try{ v=v.trim(); if(!v.startsWith("PR1.")) return nul
     if(!e.on||$("#scrim").hidden) return; const sh=$("#sheet"); if(!sh.querySelector(".result")) return;
     if(performance.now()-(S.resultAt||0)<700) return; // ignore notes still ringing from the run
     const pc=e.midi%12, q=s=>{ const b=sh.querySelector(s); return b&&!b.disabled?b:null; };
+    setTimeout(()=>shortcut(pc,q),0); }); // after this note has gone to every listener, so the run it starts doesn't hear it as a wrong note
+  function shortcut(pc,q){
     if(pc===0){ const b=q("#lAgain")||q("#again"); if(b) b.click(); }
     else if(pc===2){ const b=q("#srNextBtn")||q("#lNext")||q("#lSkip")||q("#goNext"); if(b) b.click(); else if(S.routine&&!$("#nextBtn").hidden){ closeSheet(); $("#nextBtn").click(); } }
-    else if(pc===4) closeSheet(); });
+    else if(pc===4) closeSheet(); }
   $("#strip").addEventListener("animationend",e=>e.currentTarget.classList.remove("flash"));
   renderLibrary(); MidiIn.init(); Audio.loadPiano();
   Cloud.load(); renderCloudPill(); $("#cloudPill").onclick=openAccount;
