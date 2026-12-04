@@ -461,6 +461,9 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
           <button class="btn small" id="renameColBtn" type="button">Rename</button>
           <button class="btn small danger" id="deleteColBtn" type="button">Delete</button>
         </div>
+        <div class="acts" id="unsortedActs" hidden>
+          <button class="btn small danger" id="deleteUnsortedBtn" type="button" title="Delete every piece that isn't in any collection">Delete all of these</button>
+        </div>
         <label class="btn primary" for="fileInput" title="MusicXML scores, MIDI files with matching names, or a book file (.json) made for Practice Room">Import MusicXML / MIDI</label>
         <input type="file" id="fileInput" accept=".mxl,.musicxml,.xml,.mid,.midi,.json,application/json,application/vnd.recordare.musicxml,application/vnd.recordare.musicxml+xml,application/xml,text/xml,audio/midi,audio/x-midi" multiple hidden>
       </div>
@@ -1595,7 +1598,7 @@ function renderLibrary(){
   renderBulk(arr,col);
   if(home){ $("#pieceList").className="tiles"; $("#pieceList").innerHTML=homeTiles(); return; }
   $("#pieceList").className="list";
-  $("#colActs").hidden=!col; syncRotBtn(col); $("#routineBtn").disabled=!col||!arr.length;
+  $("#colActs").hidden=!col; $("#unsortedActs").hidden=!(v.list==="unsorted"&&arr.length); syncRotBtn(col); $("#routineBtn").disabled=!col||!arr.length;
   const sortSel=$("#sort"); sortSel.querySelector('[value="manual"]').disabled=!col; if(!col&&v.sort==="manual"){ v.sort="title"; } sortSel.value=v.sort;
   const tags=[...new Set(S.pieces.flatMap(p=>p.tags||[]))].sort();
   $("#tagChips").innerHTML=tags.length?tags.map(t=>`<button class="chip" data-tag="${esc(t)}" aria-pressed="${v.tag===t}">${esc(t)}</button>`).join(""):"";
@@ -1790,8 +1793,20 @@ $("#renameColBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.l
   sheet(`<h2>Rename collection</h2><label class="field">Name<input type="text" id="rnName" value="${esc(col.name)}"></label><div class="row end"><button class="btn" data-close>Cancel</button><button class="btn primary" id="rnOk">Save</button></div>`);
   $("#rnOk").onclick=async()=>{ const n=$("#rnName").value.trim(); if(n){ col.name=n; await saveCol(col); } closeSheet(); renderLibrary(); }; };
 $("#deleteColBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.list);
-  sheet(`<h2>Delete “${esc(col.name)}”?</h2><p>The pieces stay in your library. Only the collection is removed.</p><div class="row end"><button class="btn" data-close>Cancel</button><button class="btn danger" id="dcOk">Delete collection</button></div>`);
-  $("#dcOk").onclick=async()=>{ S.collections=S.collections.filter(c=>c!==col); await DB.del("collections",col.id); await addTombstone("collection",col.id); closeSheet(); goList("home"); }; };
+  const mine=col.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).filter(Boolean);
+  const shared=mine.filter(p=>S.collections.some(c=>c!==col&&c.pieceIds.includes(p.id)));
+  const own=mine.filter(p=>!shared.includes(p));
+  sheet(`<h2>Delete “${esc(col.name)}”?</h2><p>The collection is removed. Its pieces stay in your library unless you tick the box.</p>
+    ${mine.length?`<label class="checkrow" style="display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="dcPieces" ${own.length?"":"disabled"}><span>Also delete its ${own.length} piece${own.length===1?"":"s"} and their score history${shared.length?` <span class="note">(${shared.length} that are also in other collections will be kept)</span>`:""}</span></label>`:""}
+    <div class="row end"><button class="btn" data-close>Cancel</button><button class="btn danger" id="dcOk">Delete collection</button></div>`);
+  const cb=$("#dcPieces"); if(cb) cb.onchange=()=>{ $("#dcOk").textContent=cb.checked?`Delete collection and ${own.length} piece${own.length===1?"":"s"}`:"Delete collection"; };
+  $("#dcOk").onclick=async()=>{ const also=cb&&cb.checked; S.collections=S.collections.filter(c=>c!==col); await DB.del("collections",col.id); await addTombstone("collection",col.id);
+    if(also&&own.length) await deletePieces(own);
+    closeSheet(); toast(also&&own.length?`Deleted ${col.name} and ${own.length} piece${own.length===1?"":"s"}`:`Deleted ${col.name}`); goList("home"); }; };
+$("#deleteUnsortedBtn").onclick=()=>{ const loose=S.pieces.filter(p=>!S.collections.some(c=>c.pieceIds.includes(p.id)));
+  if(!loose.length) return;
+  sheet(`<h2>Delete ${loose.length} piece${loose.length===1?"":"s"} not in a collection?</h2><p>This removes every piece that isn't in any collection, with its score history and medals, on every synced device. Pieces in collections aren't touched.</p><div class="row end"><button class="btn" data-close>Cancel</button><button class="btn danger" id="duOk">Delete ${loose.length}</button></div>`);
+  $("#duOk").onclick=async()=>{ await deletePieces(loose); closeSheet(); toast(`Deleted ${loose.length} piece${loose.length===1?"":"s"}`); goList("home"); }; };
 
 /* sheets */
 /* ================= Practice stats =================
