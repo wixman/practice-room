@@ -1774,7 +1774,7 @@ async function importBook(d){
   if(!d||d.app!=="practice-room-book"||!Array.isArray(d.pieces)) throw new Error("not a Practice Room book file");
   const name=d.collection||d.title||"Imported book";
   let c=S.collections.find(x=>x.name===name); if(!c){ c={id:uid(),name,pieceIds:[],created:Date.now()}; S.collections.push(c); }
-  let count=0;
+  let count=0; const order=[];
   for(const it of d.pieces){
     const sc=parseScore(it.xml); if(!sc.notes.length) continue;
     const old=c.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).find(p=>p&&p.title===it.title); // re-importing a book updates it in place
@@ -1788,8 +1788,10 @@ async function importBook(d){
     p.settings={...(p.settings||{})}; if(it.bpm) p.settings.bpm=it.bpm; if(it.swing!=null) p.settings.swing=!!it.swing;
     if(it.midi&&it.midi.b64){ p.midi=it.midi; p.midiRev=uid(); p.settings.useMidi=true; }
     if(!old){ S.pieces.push(p); c.pieceIds.push(p.id); }
-    await savePiece(p); count++;
+    order.push(p.id); await savePiece(p); count++;
   }
+  // re-importing an updated book: its pieces follow the book's order (new ones slot into place), anything else stays after them
+  const inBook=new Set(order); c.pieceIds=[...order,...c.pieceIds.filter(id=>!inBook.has(id))];
   await saveCol(c); return {count,col:c};
 }
 $("#routineBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.list); const ids=listPieces().arr.map(p=>p.id); if(!ids.length) return; S.routine={col,ids}; openPiece(S.pieces.find(p=>p.id===ids[0]),"practice"); };
