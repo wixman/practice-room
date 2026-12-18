@@ -1783,6 +1783,7 @@ async function importBook(d){
     if(it.kind) p.kind=it.kind==="song"?"song":"exercise";
     if(it.blurb) p.blurb=String(it.blurb); else delete p.blurb;
     if(it.unit) p.unit=String(it.unit); else delete p.unit;
+    if(Array.isArray(it.comp)) p.comp=normRanges(it.comp.filter(r=>Array.isArray(r)&&r.length===2).map(r=>[+r[0],+r[1]])); else delete p.comp;
     if(Array.isArray(it.improv)) p.improv=normRanges(it.improv.filter(r=>Array.isArray(r)&&r.length===2).map(r=>[+r[0],+r[1]]));
     p.settings={...(p.settings||{})}; if(it.bpm) p.settings.bpm=it.bpm; if(it.swing!=null) p.settings.swing=!!it.swing;
     if(it.midi&&it.midi.b64){ p.midi=it.midi; p.midiRev=uid(); p.settings.useMidi=true; }
@@ -1890,7 +1891,7 @@ function openStats(unit){
   const list=(m,n)=>{ const top=Math.max(1,...m.values()); return [...m].sort((a,b)=>b[1]-a[1]).slice(0,n).map(([k,s])=>`<li><span class="nm" title="${esc(typeof k==="string"?k:k.title)}">${esc(typeof k==="string"?k:k.title)}</span><span class="tr"><i style="width:${Math.round(100*s/top)}%"></i></span><b class="num">${fmtDur(s)}</b></li>`).join("")||`<li class="empty">Nothing yet in this range.</li>`; };
   const rangeName={day:"last 30 days",week:"last 16 weeks",month:"last 12 months"}[unit];
   const anyEst=inRange.some(e=>e.est);
-  sheet(`<div class="statsheet"><div class="shead"><h2>Practice stats</h2><button class="iconbtn" data-close aria-label="Close">✕</button></div>
+  sheet(`<div class="statsheet"><div class="shead"><h2>Practice stats</h2><div class="row"><button class="btn small" id="psExp" type="button" title="A small summary of your practice time, medals and best runs, to share with a teacher or with Claude">Export progress</button><button class="iconbtn" data-close aria-label="Close">✕</button></div></div>
     <div class="tiles">
       <div class="tile2"><span>This week</span><b class="num">${fmtDur(wk)}</b><em>${lastWk?`last week ${fmtDur(lastWk)}`:"&nbsp;"}</em></div>
       <div class="tile2"><span>This month</span><b class="num">${fmtDur(mo)}</b><em>&nbsp;</em></div>
@@ -1905,7 +1906,7 @@ function openStats(unit){
     <p class="note">By mode: Practice ${fmtDur(byMode.practice||0)} · Learn ${fmtDur(byMode.learn||0)} · Play ${fmtDur(byMode.play||0)}${byMode.read?` · Sight reading ${fmtDur(byMode.read)}`:""}.
     Time counts while a run is going and you're playing.${anyEst?" Runs from before tracking started are estimated from their length.":""}</p></div>`);
   $("#sheet").classList.add("wide");
-  $$("#sheet [data-unit]").forEach(b=>b.onclick=()=>openStats(b.dataset.unit));
+  $$("#sheet [data-unit]").forEach(b=>b.onclick=()=>openStats(b.dataset.unit)); $("#psExp").onclick=exportProgress;
 }
 /* ================= Sight Reading Academy =================
    Every day: 5 short pieces, composed fresh for your level, each read once and scored.
@@ -2118,6 +2119,8 @@ function editPiece(p){
     <div class="field"><span>Collections</span><div class="checks">${S.collections.length?S.collections.map(c=>`<label><input type="checkbox" value="${c.id}" ${c.pieceIds.includes(p.id)?"checked":""}> ${esc(c.name)}</label>`).join(""):'<span class="note" style="padding:8px">No collections yet. Add one in the sidebar.</span>'}</div></div>
     <label class="field">Improv bars<input type="text" id="edImprov" value="${esc(fmtRanges(p.improv))}" placeholder="e.g. 17–24, 41–48" inputmode="text">
       <span class="note" style="font-size:12px">Only the left hand is scored in these bars, so the right hand can improvise.${(()=>{ try{ const sl=parseScore(p.xml).slashBars; return sl.length?` Bars with slash notation are improv automatically (${fmtRanges(normRanges(sl.map(i=>[i+1,i+1])))}).`:""; }catch(e){ return ""; } })()}</span></label>
+    <label class="field">Comp bars<input type="text" id="edComp" value="${esc(fmtRanges(p.comp))}" placeholder="e.g. 1–16" inputmode="text">
+      <span class="note" style="font-size:12px">The left hand comps from the chord symbols here: its written notes are only a suggestion. Notes below the melody are checked against the chord, and each chord needs at least one chord tone.</span></label>
     <div class="row"><button class="toggle" type="button" id="edSwing" aria-pressed="${!!(p.settings&&p.settings.swing)}">Swing 8ths by default</button>
       <label class="field" style="grid-auto-flow:column;align-items:center">Written tempo ♩ =<input type="number" id="edBpm" min="20" max="320" value="${Math.round(p.settings&&p.settings.bpm||baseTempo(parseScore(p.xml)))}"></label></div>
     <div class="field"><span>Playback MIDI</span><div id="edMidiBox"></div><input type="file" id="edMidiIn" accept=".mid,.midi,audio/midi,audio/x-midi" hidden></div>
@@ -2141,7 +2144,7 @@ function editPiece(p){
     p.title=$("#edTitle").value.trim()||p.title;
     p.kind=$("#edKind [aria-pressed=true]").dataset.kind==="song"?"song":"exercise";
     p.tags=[...new Set($("#edTags").value.split(",").map(t=>t.trim()).filter(Boolean))];
-    p.improv=parseBarRanges($("#edImprov").value);
+    p.improv=parseBarRanges($("#edImprov").value); p.comp=parseBarRanges($("#edComp").value);
     p.settings=p.settings||{}; p.settings.swing=$("#edSwing").getAttribute("aria-pressed")==="true"; const bpm=parseFloat($("#edBpm").value); if(bpm>0) p.settings.bpm=bpm;
     const chosen=new Set($$("#sheet .checks input:checked").map(i=>i.value));
     for(const c of S.collections){ const has=c.pieceIds.includes(p.id); if(chosen.has(c.id)&&!has){ c.pieceIds.push(p.id); await saveCol(c); } if(!chosen.has(c.id)&&has){ c.pieceIds=c.pieceIds.filter(x=>x!==p.id); await saveCol(c); } }
@@ -2286,7 +2289,33 @@ function improvRanges(){ const rs=[...((S.cur&&S.cur.improv)||[])]; for(const i 
 function improvSet(){ const s=new Set(); for(const [a,b] of improvRanges()) for(let i=a;i<=b;i++) s.add(i-1); return s; }
 /* in an improv bar, a key above the left hand's highest note there is taken as right-hand improvising */
 function improvLimits(){ const imp=improvSet(), lim=new Map(); for(const m of imp) lim.set(m,-1); for(const n of S.score.notes) if(n.hand==="L"&&lim.has(n.m)) lim.set(n.m,Math.max(lim.get(n.m),n.midi)); return lim; }
-function activeNotes(qs,qe){ const imp=improvSet(); return S.score.notes.filter(n=>n.q>=qs-1e-6&&n.q<qe-1e-6&&(S.hands==="B"||n.hand===S.hands)&&!(n.hand==="R"&&imp.has(n.m))); }
+/* comp bars: the left hand is free to comp from the chord symbols. Its written notes are only a suggestion;
+   anything you play below the melody is judged against the chord symbol, and each chord needs at least one chord tone. */
+function compRanges(){ return normRanges([...((S.cur&&S.cur.comp)||[])]); }
+function compSet(){ const s=new Set(); for(const [a,b] of compRanges()) for(let i=a;i<=b;i++) s.add(i-1); return s; }
+const PC_OF={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+function chordPCs(sym){ const m=String(sym||"").match(/^([A-G])([#b]*)(.*?)(?:\/([A-G])([#b]*))?$/); if(!m) return null;
+  const root=(PC_OF[m[1]]+[...m[2]].reduce((a,c)=>a+(c==="#"?1:-1),0)+12)%12; let q=m[3]||"";
+  let iv; const has=x=>q.includes(x);
+  if(/^(m7b5|ø)/.test(q)) iv=[0,3,6,10,5,8];
+  else if(/^(dim7|°7|o7)/.test(q)) iv=[0,3,6,9,2,5,8,11];
+  else if(/^(dim|°|o)/.test(q)) iv=[0,3,6,9];
+  else if(/^(mM7|m\(maj7\)|mmaj7|m\(M7\))/.test(q)) iv=[0,3,7,11,2,5,9];
+  else if(/^(m|min|-)(?!aj)/.test(q)){ iv=[0,3,7,10,2,5]; if(/6|13/.test(q)) iv.push(9); } // minor: 7, 9, 11 (6 when written)
+  else if(/^(maj|M|Δ|ma)/.test(q)) iv=[0,4,7,11,2,9];
+  else if(/^(6|69|6\/9|add9|)$/.test(q)&&!/7|9|11|13|sus|alt|\+|aug/.test(q)) iv=[0,4,7,9,2,11];
+  else { iv=[0,4,7,10,2,9]; if(has("alt")) iv=[0,4,10,1,3,6,8]; } // dominant family
+  if(has("sus")) iv=iv.map(x=>x===4||x===3?5:x).concat(2);
+  if(has("+")||has("aug")||has("#5")) iv=iv.map(x=>x===7?8:x);
+  if(has("b5")&&!/^m7b5/.test(q)) iv.push(6);
+  for(const [t,v] of [["b9",1],["#9",3],["#11",6],["b13",8],["13",9],["11",5]]) if(has(t)) iv.push(v);
+  const set=new Set(iv.map(x=>(root+x)%12)); if(m[4]) set.add((PC_OF[m[4]]+[...m[5]].reduce((a,c)=>a+(c==="#"?1:-1),0)+12)%12);
+  return set; }
+function chordAtQ(q){ const cs=(S.score&&S.score.chords)||[]; let c=null; for(const x of cs){ if(x.q<=q+1e-6) c=x; else break; } return c; }
+/* the comping zone in a bar: below its lowest written right-hand note (or below middle C if it has none) */
+function compSplit(m){ const rh=S.score.notes.filter(n=>n.m===m&&n.hand==="R"&&!n.grace); return rh.length?Math.min(...rh.map(n=>n.midi)):60; }
+function compOk(q,midi){ const c=chordAtQ(q); if(!c) return true; const pcs=chordPCs(c.sym); return !pcs||pcs.has(((midi%12)+12)%12); }
+function activeNotes(qs,qe){ const imp=improvSet(), cmp=compSet(); return S.score.notes.filter(n=>n.q>=qs-1e-6&&n.q<qe-1e-6&&(S.hands==="B"||n.hand===S.hands)&&!(n.hand==="R"&&imp.has(n.m))&&!(n.hand==="L"&&cmp.has(n.m))); }
 function otherNotes(qs,qe){ return S.hands==="B"?[]:S.score.notes.filter(n=>n.q>=qs-1e-6&&n.q<qe-1e-6&&n.hand!==S.hands); }
 /* what the app plays: the attached MIDI performance if there is one, otherwise the score's notes */
 function playbackNotes(qs,qe,which){ // which: "mine" | "other"
@@ -2318,7 +2347,7 @@ function startPractice(){
   const steps=[]; for(const n of notes){ const last=steps[steps.length-1]; if(last&&last.key===stepKey(n)) last.notes.push(n); else steps.push({key:stepKey(n),q:n.q,notes:[n]}); }
   const others=playbackNotes(qs,qe,"other"), clk=makeRunClock();
   View.clearColors(); liveStrip("practice");
-  let i=0, wrong=0, firstTry=0, stepWrong=false, pressed=new Set(); const t0=Date.now(); const impLim=improvLimits();
+  let i=0, wrong=0, firstTry=0, stepWrong=false, pressed=new Set(); const t0=Date.now(); const impLim=improvLimits(); const cmpBars=compSet(), cmpSplit=new Map([...cmpBars].map(m=>[m,compSplit(m)]));
   const show=()=>{ const st=steps[i]; View.goQ(st.q); $("#sStep").textContent=i; $("#sWrong").textContent=wrong; $("#sProg").style.width=(100*i/steps.length)+"%"; $("#sBar").textContent=barAtQ(st.q);
     const nxt=steps[i+1]; const graceStep=st.notes[0].grace;
     $("#sNeed").textContent="Next: "+st.notes.map(n=>noteName(n.midi)).join(" + ")+(graceStep?" (grace)"+(nxt?" → "+nxt.notes.map(n=>noteName(n.midi)).join(" + "):""):""); Kbd.expect(st.notes.map(n=>n.midi)); };
@@ -2332,6 +2361,7 @@ function startPractice(){
     if(st.notes.some(n=>n.midi===e.midi)){ pressed.add(e.midi); View.color(st.q,e.midi,st.notes.length>1?HELD:OK); Kbd.pulse(e.midi,"ok"); }
     else if(optional.has(st.q+"|"+e.midi)){ Kbd.pulse(e.midi,"ok"); }
     else if(impLim.has(st.notes[0].m)&&e.midi>impLim.get(st.notes[0].m)){ Kbd.pulse(e.midi,"ok"); }
+    else if(cmpBars.has(st.notes[0].m)&&e.midi<cmpSplit.get(st.notes[0].m)&&compOk(st.q,e.midi)){ Kbd.pulse(e.midi,"ok"); }
     else { wrong++; stepWrong=true; Kbd.pulse(e.midi,"bad",400); { const gd=View.ghost(st.q,e.midi,st.notes.reduce((b,n)=>Math.abs(n.midi-e.midi)<Math.abs(b.midi-e.midi)?n:b).hand); if(gd) setTimeout(()=>{ gd.classList.add("out"); setTimeout(()=>gd.remove(),260); },650); } $("#sWrong").textContent=wrong; const s=$("#strip"); s.classList.remove("flash"); void s.offsetWidth; s.classList.add("flash"); }
     if(st.notes.every(n=>pressed.has(n.midi))){
       if(st.notes.length>1) for(const n of st.notes) View.color(st.q,n.midi,OK);
@@ -2401,6 +2431,10 @@ function runTimed(kind,opts={}){
   const tolerated=kind==="play"&&optGr?notes.filter(n=>n.grace).map(n=>({midi:n.midi,t:noteTime(n,clk).t-base})):[];
   const win=clamp(.28*beatSec*(m0.bt===8?2:1),.09,.2);
   let hits=0,misses=0,extras=0,early=0,errs=[]; let mi=0;
+  const cmpWins=[]; if(kind==="play"&&S.hands!=="R"){ const cb=compSet(); const cs=(S.score.chords||[]);
+    for(const m of cb){ const M=S.score.measures[m]; if(!M||M.q+M.len<=qs+1e-6||M.q>=qe-1e-6) continue; const sp=compSplit(m);
+      const a0=Math.max(M.q,qs), b0=Math.min(M.q+M.len,qe); const cuts=[a0,...cs.filter(c=>c.q>a0+1e-6&&c.q<b0-1e-6).map(c=>c.q),b0];
+      for(let k=0;k+1<cuts.length;k++){ const c=chordAtQ(cuts[k]); if(!c) continue; cmpWins.push({q:cuts[k],a:rel(cuts[k])-win,b:rel(cuts[k+1])+win,sp,pcs:chordPCs(c.sym),hit:false}); } } }
   const impWins=[]; if(kind==="play"){ const lim=improvLimits(); for(const [m,mx] of lim){ const M=S.score.measures[m]; if(!M||M.q+M.len<=qs+1e-6||M.q>=qe-1e-6) continue; impWins.push({a:rel(Math.max(M.q,qs))-win,b:rel(Math.min(M.q+M.len,qe))+win,mx}); } }
   // held length: a right note let go well before its written end (less than half of it) turns orange.
   // Only quarter notes or longer, not staccato: short notes and loose swing release are left alone.
@@ -2416,6 +2450,9 @@ function runTimed(kind,opts={}){
       if(!best.n.grace){ errs.push(t-best.t); $("#sTiming").style.left=(54+clamp((t-best.t)/win,-1,1)*54)+"px"; } }
     else if(tolerated.some(g=>g.midi===e.midi&&t>=g.t-win-.25&&t<=g.t+win)){ Kbd.pulse(e.midi,"ok"); }
     else if(impWins.some(w=>t>=w.a&&t<=w.b&&e.midi>w.mx)){ Kbd.pulse(e.midi,"ok"); }
+    else if(cmpWins.some(w=>t>=w.a&&t<=w.b&&e.midi<w.sp)){ const w=cmpWins.find(w=>t>=w.a&&t<=w.b&&e.midi<w.sp&&(!w.pcs||w.pcs.has(e.midi%12)));
+      if(w){ if(!w.hit){ w.hit=true; hits++; $("#sHit").textContent=hits; } Kbd.pulse(e.midi,"ok"); }
+      else { extras++; Kbd.pulse(e.midi,"bad",400); $("#sExtra").textContent=extras; if(t>=0) View.ghost(qAtRel(t),e.midi); } }
     else if(t>-win){ extras++; Kbd.pulse(e.midi,"bad",400); $("#sExtra").textContent=extras; if(t>=0) View.ghost(qAtRel(t),e.midi); } };
   if(kind==="play") MidiIn.listeners.add(onMidi);
   window.__lastRun={perfStart,latency:S.settings.latency,exp:exp.map(x=>({t:x.t,midi:x.n.midi}))};
@@ -2432,7 +2469,8 @@ function runTimed(kind,opts={}){
   const finish=()=>{ cancelAnimationFrame(raf); const r=S.running; if(r) r.finished=true; stopRun();
     if(kind!=="play"){ idleStrip(); return; }
     if(guided&&S.loop){ loopAgain(startPlay); return; }
-    const total=exp.length; const score=Math.max(0,Math.round(100*(hits-.5*Math.min(extras,total))/total));
+    const cmpMiss=cmpWins.filter(w=>!w.hit).length; misses+=cmpMiss;
+    const total=exp.length+cmpWins.length; const score=Math.max(0,Math.round(100*(hits-.5*Math.min(extras,total))/total));
     const avg=errs.length?errs.reduce((a,b)=>a+b,0)/errs.length:0;
     if(guided&&hits+extras===0){ toast("Playback finished"); return; }
     if(opts.learn){ learnResult({score,hits,misses,extras,guided}); return; }
@@ -2675,7 +2713,7 @@ function openSettings(){
     <label class="field">Appearance<select id="stTheme"><option value="system">Match this device</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <label class="field">Count-in<select id="stCi"><option value="1" ${S.settings.countIn==1?"selected":""}>1 bar</option><option value="2" ${S.settings.countIn==2?"selected":""}>2 bars</option></select></label>
     <div class="field"><span>Backup</span><div class="note">Your library lives in this browser on this device. Save a backup file now and then.</div>
-      <div class="row"><button class="btn small" id="stExp" type="button">Save backup</button><label class="btn small" for="bkIn">Restore backup</label><input type="file" id="bkIn" accept=".json,application/json" hidden></div></div>
+      <div class="row"><button class="btn small" id="stExp" type="button">Save backup</button><button class="btn small" id="stProg" type="button" title="A small summary of your practice time, medals and best runs, to share with a teacher or with Claude">Export progress</button><label class="btn small" for="bkIn">Restore backup</label><input type="file" id="bkIn" accept=".json,application/json" hidden></div></div>
     <div class="row end"><button class="btn primary" id="stOk" type="button">Done</button></div>`);
   $("#stRe").onclick=async()=>{ await MidiIn.init(); openSettings(); };
   try{ $("#stTheme").value=localStorage.getItem("pr-theme")||"system"; }catch(e){ $("#stTheme").value="system"; } $("#stTheme").onchange=e=>setTheme(e.target.value);
@@ -2693,7 +2731,7 @@ function openSettings(){
     if(S.mode==="learn"&&!$("#viewPlayer").hidden) setupLearn();
     S.settings.pianoVol=+$("#stPv").value; S.settings.metroVol=+$("#stMv").value; S.settings.metroSound=$("#stMs").value; S.settings.metroBeats=$("#stMb").value; Audio.setVolumes();
     await saveSettings(); closeSheet(); renderLibrary(); };
-  $("#stCal").onclick=calibrate; $("#stExp").onclick=exportBackup; $("#bkIn").onchange=importBackup;
+  $("#stCal").onclick=calibrate; $("#stExp").onclick=exportBackup; $("#stProg").onclick=exportProgress; $("#bkIn").onchange=importBackup;
 }
 function calibrate(){
   const ctx=Audio.ensure(); const beat=.6, n=8, t0=ctx.currentTime+.6, perf0=performance.now()/1000+.6; const taps=[];
@@ -2703,6 +2741,58 @@ function calibrate(){
   MidiIn.listeners.add(f);
   setTimeout(()=>{ MidiIn.listeners.delete(f); if(taps.length<4){ $("#calOut").textContent="Not enough taps. Try again."; return; }
     taps.sort((a,b)=>a-b); const med=taps[taps.length>>1]*1000; const v=clamp(Math.round(med),0,300); $("#stLat").value=v; $("#calOut").textContent=`Measured ${v} ms. Tap Done to keep it.`; },(n*beat+1)*1000);
+}
+/* ================= Progress export =================
+   A compact summary of where you're at (time, medals, best runs, tempos) to share with a teacher or with Claude.
+   No scores or MIDI, so the file stays small. */
+function progressSummary(){
+  const now=Date.now(), DAY=864e5, E=practiceEntries(), sum=(a,b)=>E.filter(e=>e.d>=a&&e.d<b).reduce((t,e)=>t+e.s,0);
+  const mins=s=>Math.round(s/60), iso=t=>t?new Date(t).toISOString().slice(0,10):null;
+  const colsOf=p=>S.collections.filter(c=>c.pieceIds.includes(p.id)).map(c=>c.name);
+  const secOf=p=>{ let info=sectionCount(p); if(info===null&&p.xml){ try{ const sc=parseScore(p.xml), plan=makeLearnPlan(sc,S.settings.learnBars||4,p.sections), cells=planCells(plan);
+      info={sections:plan.units.reduce((n,u)=>n+u.sections.length,0),total:cells.length,keys:new Set(cells.map(c=>c.key)),keyText:keyLabel(sc),units:plan.multi?plan.units.length:0}; secCache.set(secKey(p),info); }catch(e){ info=null; } } return info; };
+  const timeBy=new Map(); for(const e of E){ if(!e.p||!e.p.id) continue; const t=timeBy.get(e.p.id)||{s:0,s30:0,n:0,first:Infinity,last:0}; t.s+=e.s; if(e.d>=now-30*DAY) t.s30+=e.s; t.n++; t.first=Math.min(t.first,e.d); t.last=Math.max(t.last,e.d); timeBy.set(e.p.id,t); }
+  const pieceOut=p=>{ const t=timeBy.get(p.id)||{s:0,s30:0,n:0,first:null,last:0}, A=(p.attempts||[]).filter(a=>!a.guided), info=secOf(p), bpm=(p.settings&&p.settings.bpm)||p.bpm||null;
+    const cells=Object.entries((p.learn&&p.learn.cells)||{}).filter(([k])=>!info||info.keys.has(k));
+    const lv=k=>cells.filter(([key,c])=>c.earned&&key.endsWith("|"+k)).length, per=info&&info.total?info.total/3:0;
+    const best=(arr)=>arr.reduce((b,x)=>!b||x.score>b.score||(x.score===b.score&&(x.tempoPct||0)>(b.tempoPct||0))?x:b,null);
+    const fast=(arr,min)=>arr.filter(a=>a.score>=min&&a.hands==="B").reduce((m,a)=>Math.max(m,a.tempoPct||0),0)||null;
+    const play=A.filter(a=>a.mode==="play"), prac=A.filter(a=>a.mode==="practice"), full=play.filter(a=>a.full&&a.hands==="B"&&(a.tempoPct||0)>=100), bf=best(full), bp=best(play);
+    const o={title:p.title,collection:colsOf(p).join(", ")||null,unit:p.unit||null,type:isSong(p)?"song":"exercise",bpm,
+      progressPct:Math.round(pieceProgress(p)*100),done:pieceDone(p),minutes:mins(t.s),minutesLast30Days:mins(t.s30),runs:A.length,
+      firstPlayed:iso(t.first===Infinity?null:t.first),lastPlayed:iso(Math.max(t.last||0,p.lastPlayed||0))};
+    if(info&&info.total) o.learn={sections:info.sections,medals:`${cells.filter(([,c])=>c.earned).length}/${info.total}`,bronze:`${lv("S")}/${per}`,silver:`${lv("M")}/${per}`,gold:`${lv("F")}/${per}`,
+      triesPerMedal:(()=>{ const e=cells.filter(([,c])=>c.earned).length; return e?+(cells.reduce((n,[,c])=>n+(c.tries||0),0)/e).toFixed(1):null; })()};
+    if(play.length) o.play={runs:play.length,bestFullRunAtTempo:bf?{score:bf.score,stars:starsFor(bf.score),tempoPct:bf.tempoPct}:null,bestRun:bp?{score:bp.score,tempoPct:bp.tempoPct,bars:bp.from&&bp.to?`${bp.from}-${bp.to}`:null,hands:bp.hands}:null};
+    if(prac.length) o.practice={runs:prac.length,bestScore:best(prac).score};
+    const ft=fast(A,90); if(ft) o.fastestTempoPctAt90Plus=ft;
+    if(A.length) o.recent=A.slice(-6).map(a=>({date:iso(a.date),mode:a.mode,score:a.score,tempoPct:a.tempoPct,hands:a.hands,bars:a.from&&a.to?`${a.from}-${a.to}`:null}));
+    return o; };
+  const active=S.pieces.filter(p=>!p.transient&&((p.attempts||[]).length||(p.sessions||[]).length||(p.learn&&Object.keys(p.learn.cells||{}).length)));
+  const days={}; for(let i=59;i>=0;i--){ const a=dayStart(now)-i*DAY, m=mins(sum(a,a+DAY)); if(m) days[iso(a)]=m; }
+  const weeks={}; for(let i=25;i>=0;i--){ const a=weekStart(now)-i*7*DAY; weeks[iso(a)]=mins(sum(a,a+7*DAY)); }
+  const collections=S.collections.map(c=>{ const ps=c.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).filter(Boolean), pr=colProgress(c);
+    const units=[]; for(const p of ps){ const u=p.unit||"—"; let x=units.find(z=>z.unit===u); if(!x){ x={unit:u,pieces:0,done:0,started:0,progressPct:0}; units.push(x); }
+      x.pieces++; if(pieceDone(p)) x.done++; if(timeBy.has(p.id)||(p.attempts||[]).length) x.started++; x.progressPct+=pieceProgress(p); }
+    units.forEach(x=>x.progressPct=Math.round(x.progressPct/x.pieces*100));
+    const tm=ps.reduce((n,p)=>n+((timeBy.get(p.id)||{}).s||0),0), last=Math.max(0,...ps.map(p=>(timeBy.get(p.id)||{}).last||p.lastPlayed||0));
+    return {name:c.name,pieces:ps.length,started:ps.filter(p=>timeBy.has(p.id)||(p.attempts||[]).length).length,done:pr.done,progressPct:Math.round(pr.pct*100),minutes:mins(tm),lastPlayed:iso(last),inRotation:!!c.rot,units:units.length>1?units:undefined}; })
+    .filter(c=>c.started||c.pieces).sort((a,b)=>(b.lastPlayed||"").localeCompare(a.lastPlayed||"")||b.minutes-a.minutes);
+  const sr=S.settings.sr;
+  return {app:"practice-room-progress",version:1,exported:new Date().toISOString(),
+    about:"Practice Room progress summary. Times are minutes actually playing. Learn mode splits each piece into short sections; each section has bronze (slow), silver (medium) and gold (full tempo) medals. progressPct: exercises = share of Learn medals earned, songs = stars on the best full run at tempo (3 stars = done). tempoPct is relative to the piece's marked bpm. Scores are % of notes right.",
+    settings:{learnTempoPct:S.settings.learnTempos||[50,75,100],medalAtPct:S.settings.learnTarget||100,sectionBars:S.settings.learnBars||4,starThresholds:S.settings.thresholds},
+    totals:{allTimeMinutes:mins(sum(0,Infinity)),last7DaysMinutes:mins(sum(now-7*DAY,Infinity)),last30DaysMinutes:mins(sum(now-30*DAY,Infinity)),daysPractisedLast30:new Set(E.filter(e=>e.d>=now-30*DAY).map(e=>dayStart(e.d))).size,
+      currentStreakDays:streak(E),piecesInLibrary:S.pieces.filter(p=>!p.transient).length,piecesStarted:active.length,piecesDone:S.pieces.filter(p=>!p.transient&&pieceDone(p)).length},
+    sightReading:sr?{level:sr.level,placed:sr.placed||null,recentExams:Object.values(sr.exams||{}).slice(-6)}:null,
+    minutesByWeek:weeks,minutesByDayLast60:days,collections,
+    pieces:active.map(pieceOut).sort((a,b)=>(b.lastPlayed||"").localeCompare(a.lastPlayed||""))};
+}
+async function exportProgress(){
+  let data; try{ data=JSON.stringify(progressSummary(),null,1); }catch(e){ console.warn(e); toast("Couldn't build the progress file"); return; }
+  const name=`practice-room-progress-${new Date().toISOString().slice(0,10)}.json`; const file=new File([data],name,{type:"application/json"});
+  try{ if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:"Practice Room progress"}); return; } }catch(e){ if(e.name==="AbortError") return; }
+  const a=document.createElement("a"); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },1000);
 }
 async function exportBackup(){
   const data=JSON.stringify({app:"practice-room",version:1,exported:new Date().toISOString(),settings:S.settings,collections:S.collections,pieces:S.pieces});

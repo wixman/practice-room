@@ -7,6 +7,8 @@ A piano practice app for MusicXML pieces, played on a MIDI keyboard.
 - **Learn mode**: each piece is split into short sections; play each one slow, medium and at full speed and earn bronze, silver and gold medals at 100%, then the whole piece.
 - **Play mode**: count-in, real-time scoring, stars for full runs at tempo.
 - Sampled grand piano, woodblock / hi-hat metronome, live 88-key display.
+- **Improv and comp bars**: in improv bars the right hand is free; in comp bars the left hand comps from the chord symbols (notes below the melody are checked against the chord, each chord needs a chord tone).
+- **Export progress** (Practice stats or Settings): a small summary of practice time, medals and best runs to share with a teacher or an AI tutor.
 - Optional MIDI file per piece: import it alongside the score (matching file name) or attach it from Edit, and the app plays that performance for “Hear my part” / “Hear other hand”.
 
 Open the site in a browser with Web MIDI support (on iPad, a Web MIDI browser app) and connect a Bluetooth or USB MIDI keyboard.
