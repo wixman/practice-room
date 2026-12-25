@@ -2361,17 +2361,19 @@ let wake=null; async function holdWake(){ try{ wake=await navigator.wakeLock.req
 /* ---------- Practice (wait) mode ---------- */
 function startPractice(){
   const {qs,qe,full}=range(); const optGr=S.settings.graces==="optional";
-  const all=activeNotes(qs,qe), notes=optGr?all.filter(n=>!n.grace):all; if(!notes.length){ toast("No notes for this hand in these bars."); return; }
-  const optional=new Set(optGr?all.filter(n=>n.grace).map(n=>n.q+"|"+n.midi):[]);
+  const all=activeNotes(qs,qe); if(!all.length){ toast("No notes for this hand in these bars."); return; }
   try{ Audio.ensure(); }catch(e){}
-  const stepKey=n=>n.q.toFixed(4)+(n.grace?"g"+n.grace.i:"");
-  const steps=[]; for(const n of notes){ const last=steps[steps.length-1]; if(last&&last.key===stepKey(n)) last.notes.push(n); else steps.push({key:stepKey(n),q:n.q,notes:[n]}); }
+  // grace notes belong to the step of the note they lead into: play them quickly, overlapping or a little out of order, and reaching
+  // the main note always moves you on. A grace note you skipped only costs the "first try" (and not even that if they're set to optional)
+  const steps=[]; for(const n of all){ const k=n.q.toFixed(4), last=steps[steps.length-1]; const st=last&&last.key===k?last:(steps.push({key:k,q:n.q,notes:[],graces:[]}),steps[steps.length-1]); (n.grace?st.graces:st.notes).push(n); }
+  for(const st of steps) if(!st.notes.length){ st.notes=st.graces; st.graces=[]; } // grace notes leading into a rest
   const others=playbackNotes(qs,qe,"other"), clk=makeRunClock();
   View.clearColors(); liveStrip("practice");
-  let i=0, wrong=0, firstTry=0, stepWrong=false, pressed=new Set(); const t0=Date.now(); const impLim=improvLimits(); const cmpBars=compSet(), cmpSplit=new Map([...cmpBars].map(m=>[m,compSplit(m)]));
+  let i=0, wrong=0, firstTry=0, stepWrong=false, pressed=new Set(), gLeft=[], late=null; const t0=Date.now(); const impLim=improvLimits(); const cmpBars=compSet(), cmpSplit=new Map([...cmpBars].map(m=>[m,compSplit(m)]));
   const show=()=>{ const st=steps[i]; View.goQ(st.q); $("#sStep").textContent=i; $("#sWrong").textContent=wrong; $("#sProg").style.width=(100*i/steps.length)+"%"; $("#sBar").textContent=barAtQ(st.q);
-    const nxt=steps[i+1]; const graceStep=st.notes[0].grace;
-    $("#sNeed").textContent="Next: "+st.notes.map(n=>noteName(n.midi)).join(" + ")+(graceStep?" (grace)"+(nxt?" → "+nxt.notes.map(n=>noteName(n.midi)).join(" + "):""):""); Kbd.expect(st.notes.map(n=>n.midi)); };
+    gLeft=st.graces.slice(); need(); };
+  const need=()=>{ const st=steps[i], main=st.notes.map(n=>noteName(n.midi)).join(" + ");
+    $("#sNeed").textContent="Next: "+(gLeft.length?gLeft.map(n=>noteName(n.midi)).join(" → ")+" (grace) → ":"")+main; Kbd.expect(gLeft.length?gLeft.filter(n=>n.grace.i===gLeft[0].grace.i).map(n=>n.midi):st.notes.map(n=>n.midi)); };
   const playOthers=(fromQ,toQ)=>{ if(!S.other||!others.length||!Audio.ctx) return; const now=Audio.ctx.currentTime+.02, base=clk.sec(fromQ);
     for(const o of others) if(o.q>=fromQ-1e-6&&o.q<toQ-1e-6){ const nt=noteTime(o,clk); const at=Math.max(0,nt.t-base); Audio.tone(o.midi,now+at,nt.d,o.vel??.72); Kbd.auto(o.midi,at+.02,nt.d); } };
   // a chord counts only when all its notes are held down together: a struck note shows pale green while held,
@@ -2379,14 +2381,19 @@ function startPractice(){
   const HELD="#8CCFAE", OK="#14935A";
   const onMidi=e=>{ const st=steps[i]; if(!st) return;
     if(!e.on){ if(pressed.has(e.midi)&&st.notes.length>1){ pressed.delete(e.midi); View.color(st.q,e.midi,""); } return; }
+    const gi=gLeft.findIndex(n=>n.midi===e.midi);
+    const inOrder=gi===0&&gLeft.length===st.graces.filter(n=>n.grace.i>=gLeft[0].grace.i).length; // same key as the main note: only a grace note if it comes in its written place
+    if(gi>=0&&(inOrder||!st.notes.some(n=>n.midi===e.midi))){ gLeft.splice(gi,1); if(st.notes.length>1&&st.notes.some(n=>n.midi===e.midi)&&!st.notes.every(n=>n.midi===e.midi||pressed.has(n.midi))) pressed.add(e.midi); /* held on, it can also be the chord's own note */ View.color(st.q,e.midi,OK); Kbd.pulse(e.midi,"ok"); need(); return; }
     if(st.notes.some(n=>n.midi===e.midi)){ pressed.add(e.midi); View.color(st.q,e.midi,st.notes.length>1?HELD:OK); Kbd.pulse(e.midi,"ok"); }
-    else if(optional.has(st.q+"|"+e.midi)){ Kbd.pulse(e.midi,"ok"); }
+    else if(st.graces.some(n=>n.midi===e.midi)){ Kbd.pulse(e.midi,"ok"); }
+    else if(late&&performance.now()<late.until&&late.midis.has(e.midi)){ late.midis.delete(e.midi); if(!late.midis.size&&late.clean) firstTry++; View.color(late.q,e.midi,OK); Kbd.pulse(e.midi,"ok"); } // a grace note that landed just after its main note
     else if(impLim.has(st.notes[0].m)&&e.midi>impLim.get(st.notes[0].m)){ Kbd.pulse(e.midi,"ok"); }
     else if(cmpBars.has(st.notes[0].m)&&e.midi<cmpSplit.get(st.notes[0].m)&&compOk(st.q,e.midi)){ Kbd.pulse(e.midi,"ok"); }
     else { wrong++; stepWrong=true; Kbd.pulse(e.midi,"bad",400); { const gd=View.ghost(st.q,e.midi,st.notes.reduce((b,n)=>Math.abs(n.midi-e.midi)<Math.abs(b.midi-e.midi)?n:b).hand); if(gd) setTimeout(()=>{ gd.classList.add("out"); setTimeout(()=>gd.remove(),260); },650); } $("#sWrong").textContent=wrong; const s=$("#strip"); s.classList.remove("flash"); void s.offsetWidth; s.classList.add("flash"); }
     if(st.notes.every(n=>pressed.has(n.midi))){
       if(st.notes.length>1) for(const n of st.notes) View.color(st.q,n.midi,OK);
-      if(!stepWrong) firstTry++;
+      if(!stepWrong&&(optGr||!gLeft.length)) firstTry++;
+      late=gLeft.length?{q:st.q,midis:new Set(gLeft.map(n=>n.midi)),until:performance.now()+400,clean:!stepWrong&&!optGr}:null;
       const nextQ= i+1<steps.length?steps[i+1].q:qe; playOthers(st.q,nextQ);
       i++; pressed=new Set(); stepWrong=false; View.clearGhosts();
       if(i>=steps.length){ finishPractice(); return; } show(); } };
