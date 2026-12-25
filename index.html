@@ -910,6 +910,7 @@ const SOUNDFONT_SCRIPTS=[["https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts
 const NOTE_PC={C:0,Db:1,D:2,Eb:3,E:4,F:5,Gb:6,G:7,Ab:8,A:9,Bb:10,B:11};
 const Audio={ ctx:null, master:null, pianoBus:null, clickBus:null, samples:null, keys:[], status:"idle", source:"", onstatus:null, noiseBuf:null,
   makeCtx(){ if(this.ctx) return this.ctx; const AC=window.AudioContext||window.webkitAudioContext; this.ctx=new AC({latencyHint:"interactive"});
+    { const c0=this.ctx; c0.onstatechange=()=>{ if(c0===this.ctx&&c0.state!=="running"&&c0.state!=="closed") this.stale=true; }; }
     const c=this.ctx; this.master=c.createGain(); this.master.gain.value=.9;
     const comp=c.createDynamicsCompressor(); comp.threshold.value=-10; comp.ratio.value=3; this.master.connect(comp).connect(c.destination);
     this.pianoBus=c.createGain(); this.clickBus=c.createGain(); this.setVolumes();
@@ -918,14 +919,25 @@ const Audio={ ctx:null, master:null, pianoBus:null, clickBus:null, samples:null,
     this.clickBus.connect(this.master);
     const nb=c.createBuffer(1,c.sampleRate*.25,c.sampleRate), d=nb.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1; this.noiseBuf=nb;
     return c; },
-  ensure(){ const c=this.makeCtx(); if(c.state!=="running") c.resume(); return c; },
+  ensure(){ const c=this.makeCtx(); if(c.state!=="running") this.nudge(); return c; },
+  nudge(){ try{ const p=this.ctx.resume(); if(p&&p.catch) p.catch(()=>{}); }catch(e){} },
+  /* Locking an iPad (or a call, Siri, another app) halts the audio clock, and iOS can leave it halted or unreliable afterwards.
+     "stale" means that may have happened: the next touch builds a fresh audio engine, which is what reopening the app used to do. */
+  stale:false,
+  rebuild(){ const old=this.ctx; this.ctx=null; this.stale=false; Band.srcs.clear(); Band.bus=null; this.makeCtx(); if(Band.status!=="idle") Band.makeBus(); this.nudge();
+    if(old){ old.onstatechange=null; try{ const p=old.close(); if(p&&p.catch) p.catch(()=>{}); }catch(e){} } },
+  touch(){ if(!this.ctx||timedRunning()) return; if(this.stale) this.rebuild(); else if(this.ctx.state!=="running") this.nudge(); },
+  moving(ms){ return new Promise(res=>{ const c=this.ctx, cold=c.state!=="running", from=c.currentTime, t0=performance.now();
+    const look=()=>{ if(c===this.ctx&&c.state==="running"&&c.currentTime-from>(cold?.06:.001)) return res(true); if(performance.now()-t0>ms) return res(false); setTimeout(look,12); }; look(); }); },
+  /* resolves true once the audio clock is really running; nothing may be timed against it before that */
+  async wake(){ this.ensure(); if(await this.moving(900)) return true; this.rebuild(); return this.moving(900); },
   setVolumes(){ if(!this.pianoBus) return; const s=(typeof S!=="undefined"&&S.settings)||{}; this.pianoBus.gain.value=(s.pianoVol??80)/100; this.clickBus.gain.value=(s.metroVol??70)/100; if(typeof Band!=="undefined") Band.setVolumes(); },
   impulse(sec){ const c=this.ctx, n=Math.floor(c.sampleRate*sec), b=c.createBuffer(2,n,c.sampleRate);
     for(let ch=0;ch<2;ch++){ const d=b.getChannelData(ch); for(let i=0;i<n;i++){ const k=i/n; d[i]=(Math.random()*2-1)*Math.pow(1-k,3.2)*(i<c.sampleRate*.012?i/(c.sampleRate*.012):1); } } return b; },
   setStatus(s,src){ this.status=s; if(src!==undefined) this.source=src; if(this.onstatus) this.onstatus(); },
   async loadPiano(){
-    if(this.status==="loading"||this.status==="ready") return; this.setStatus("loading"); const c=this.makeCtx();
-    const decode=buf=>new Promise((res,rej)=>{ const p=c.decodeAudioData(buf,res,rej); if(p&&p.catch) p.catch(rej); });
+    if(this.status==="loading"||this.status==="ready") return; this.setStatus("loading"); this.makeCtx();
+    const decode=buf=>new Promise((res,rej)=>{ const p=Audio.makeCtx().decodeAudioData(buf,res,rej); if(p&&p.catch) p.catch(rej); });
     // 1) Salamander Grand
     const names=[]; for(let o=0;o<=8;o++) for(const [n,pc,file] of [["C",0,"C"],["D#",3,"Ds"],["F#",6,"Fs"],["A",9,"A"]]){ const midi=(o+1)*12+pc; if(midi<21||midi>108) continue; names.push({midi,file:file+o+".mp3"}); }
     for(const base of SALAMANDER_BASES){
@@ -1190,8 +1202,8 @@ const Band={ status:"idle", bufs:null, delay:{bass:0,drums:0}, bus:null, bassBus
   setVolumes(){ if(!this.bus) return; const s=(typeof S!=="undefined"&&S.settings)||{}; const parts=s.bandParts||"both";
     this.bus.gain.value=(s.bandVol??75)/100; this.bassBus.gain.value=parts==="drums"?0:1.25; this.drumBus.gain.value=parts==="bass"?0:6.5; },
   async load(){
-    if(this.status==="loading"||this.status==="ready") return; this.setStatus("loading"); const c=Audio.makeCtx(); this.makeBus();
-    const decode=buf=>new Promise((res,rej)=>{ const p=c.decodeAudioData(buf,res,rej); if(p&&p.catch) p.catch(rej); });
+    if(this.status==="loading"||this.status==="ready") return; this.setStatus("loading"); this.makeBus();
+    const decode=buf=>new Promise((res,rej)=>{ const p=Audio.makeCtx().decodeAudioData(buf,res,rej); if(p&&p.catch) p.catch(rej); });
     for(const base of BAND_BASES){
       try{ const [bass,drums]=await Promise.all(["bass","drums"].map(async n=>{ const r=await fetch(base+n+".m4a"); if(!r.ok) throw new Error(r.status); return decode(await r.arrayBuffer()); }));
         this.bufs={bass,drums}; this.delay={bass:this.findDelay(bass,BAND_MAN.bass,.05,.003),drums:this.findDelay(drums,BAND_MAN.drums,.032,.002)};
@@ -1266,7 +1278,8 @@ const MidiIn={ access:null, listeners:new Set(), inputs:[],
   async init(){ if(!navigator.requestMIDIAccess){ this.status("unsupported"); return; }
     try{ this.access=await navigator.requestMIDIAccess({sysex:false}); this.access.onstatechange=()=>this.bind(); this.bind(); }catch(e){ console.warn(e); this.status("denied"); } },
   bind(){ this.inputs=[]; for(const inp of this.access.inputs.values()){ this.inputs.push(inp); inp.onmidimessage=ev=>this.msg(ev); } this.status(this.inputs.length?"on":"none"); },
-  msg(ev){ const [st,d1,d2]=ev.data; const cmd=st&0xf0; const t=(ev.timeStamp||performance.now())/1000;
+  msg(ev){ const [st,d1,d2]=ev.data; const cmd=st&0xf0; const now=performance.now(); let ts=ev.timeStamp||now; if(Math.abs(ts-now)>500) ts=now; // after sleep, some browsers' MIDI clock no longer matches the page's
+    const t=ts/1000;
     if(cmd===0x90&&d2>0) this.emit({on:true,midi:d1,vel:d2,t}); else if(cmd===0x80||(cmd===0x90&&d2===0)) this.emit({on:false,midi:d1,t}); },
   emit(e){ if(e.on&&S.running) S.running.notes=(S.running.notes||0)+1; for(const f of this.listeners) f(e); },
   status(s){ const pill=$("#midiPill"), txt=$("#midiText"); pill.classList.toggle("on",s==="on"); pill.classList.toggle("off",s!=="on");
@@ -2337,7 +2350,12 @@ function liveStrip(kind){
 function barAtQ(q){ const ms=S.score.measures; let i=0; while(i+1<ms.length&&ms[i+1].q<=q+1e-6) i++; return i+1; }
 const PC=["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"]; const noteName=m=>PC[m%12]+(Math.floor(m/12)-1);
 
-function stopRun(){ Kbd.clear(); const r=S.running; if(!r) return; S.running=null; logSession(r); try{ View.curBar(); View.lastLine=null; }catch(e){} r.stop&&r.stop(); $("#countIn").hidden=true; releaseWake(); syncControls(); if(!r.finished) idleStrip(); }
+const timedRunning=()=>!!(S.running&&S.running.kind!=="practice");
+/* the audio clock stopped under a run (iPad locked, call, another app): the run can't be scored any more, so end it cleanly */
+let cutShort=false;
+function interruptRun(){ Audio.stale=true; S.waking=null; if(!timedRunning()) return; stopRun(); View.clearColors(); cutShort=true; if(document.visibilityState==="visible") tellCut(); }
+function tellCut(){ if(!cutShort) return; cutShort=false; toast("The sound was interrupted. Press Start to go again."); }
+function stopRun(){ S.waking=null; Kbd.clear(); const r=S.running; if(!r) return; S.running=null; logSession(r); try{ View.curBar(); View.lastLine=null; }catch(e){} r.stop&&r.stop(); $("#countIn").hidden=true; releaseWake(); syncControls(); if(!r.finished) idleStrip(); }
 let wake=null; async function holdWake(){ try{ wake=await navigator.wakeLock.request("screen"); }catch(e){} } function releaseWake(){ try{ wake&&wake.release(); }catch(e){} wake=null; }
 
 /* ---------- Practice (wait) mode ---------- */
@@ -2406,7 +2424,14 @@ function fmtSecs(s){ return s>=60?`${Math.floor(s/60)}:${String(s%60).padStart(2
 /* ---------- Play (real-time, scored) and Listen ---------- */
 function startPlay(){ runTimed("play"); }
 function startListen(){ runTimed("listen"); }
+/* wait for the audio clock before setting up a run, so the clicks, the count-in and the score all start from the same moment */
 function runTimed(kind,opts={}){
+  if(S.waking) return; const tok=S.waking={}, p=S.cur, mode=S.mode;
+  Audio.wake().then(ok=>{ if(S.waking!==tok) return; S.waking=null; if(S.running||S.cur!==p||S.mode!==mode||$("#viewPlayer").hidden) return;
+    if(!ok){ Audio.stale=true; toast("The sound is asleep. Tap the screen, then press Start."); return; }
+    timedRun(kind,opts); });
+}
+function timedRun(kind,opts){
   const {qs,qe,full}=range();
   const notes= kind==="listen" ? S.score.notes.filter(n=>n.q>=qs-1e-6&&n.q<qe-1e-6) : activeNotes(qs,qe);
   if(!notes.length){ toast("No notes for this hand in these bars."); return; }
@@ -2459,8 +2484,10 @@ function runTimed(kind,opts={}){
     else if(t>-win){ extras++; Kbd.pulse(e.midi,"bad",400); $("#sExtra").textContent=extras; if(t>=0) View.ghost(qAtRel(t),e.midi); } };
   if(kind==="play") MidiIn.listeners.add(onMidi);
   window.__lastRun={perfStart,latency:S.settings.latency,exp:exp.map(x=>({t:x.t,midi:x.n.midi}))};
-  let raf=0; let lastBar=-1;
+  let raf=0; let lastBar=-1, off=0;
   const tick=()=>{ const t=performance.now()/1000-perfStart;
+    // the audio clock and the screen clock must agree; if they part for good, the sound was interrupted
+    if(ctx!==Audio.ctx||ctx.state!=="running"||Math.abs(ctx.currentTime-tStart-t)>.25){ if(++off>12){ interruptRun(); return; } } else off=0;
     if(t>=0){ // cursor follows the music
       const q=qAtRel(t); View.goQ(q); const bar=barAtQ(q); if(bar!==lastBar){ lastBar=bar; $("#sBar").textContent=bar; } $("#sProg").style.width=clamp(100*t/endRel,0,100)+"%"; }
     if(exp.length){ const up=[]; for(let j=mi;j<exp.length&&exp[j].t<t+.35;j++) if(!exp[j].hit&&exp[j].t>t-win) up.push(exp[j].n.midi); Kbd.expect(up); }
@@ -2726,7 +2753,7 @@ function openSettings(){
   Audio.onstatus=ps; ps();
   const live=()=>{ S.settings.pianoVol=+$("#stPv").value; S.settings.metroVol=+$("#stMv").value; S.settings.metroSound=$("#stMs").value; S.settings.metroBeats=$("#stMb").value; S.settings.bandVol=+$("#stBv").value; S.settings.bandParts=$("#stBp").value; Audio.setVolumes(); };
   for(const id of ["#stPv","#stMv","#stMs","#stMb","#stBv","#stBp"]) $(id).oninput=$(id).onchange=live;
-  $("#stTest").onclick=()=>{ live(); const c=Audio.ensure(); const t=c.currentTime+.1; [60,64,67,71].forEach((m,i)=>Audio.tone(m,t+i*.05,1.6,.7)); Audio.tone(48,t,1.6,.6);
+  $("#stTest").onclick=async()=>{ live(); await Audio.wake(); const c=Audio.ensure(); const t=c.currentTime+.1; [60,64,67,71].forEach((m,i)=>Audio.tone(m,t+i*.05,1.6,.7)); Audio.tone(48,t,1.6,.6);
     for(let b=0;b<4;b++){ if(S.settings.metroBeats==="24"&&b%2===0) continue; Audio.click(t+1.8+b*.5,S.settings.metroBeats!=="24"&&b===0); } };
   $("#stOk").onclick=async()=>{ S.settings.latency=clamp(parseFloat($("#stLat").value)||0,0,300);
     const a=[+$("#st1").value,+$("#st2").value,+$("#st3").value].map(x=>clamp(x||0,1,100)).sort((x,y)=>x-y); S.settings.thresholds=a; S.settings.countIn=+$("#stCi").value; S.settings.graces=$("#stGr").value;
@@ -2736,7 +2763,8 @@ function openSettings(){
     await saveSettings(); closeSheet(); renderLibrary(); };
   $("#stCal").onclick=calibrate; $("#stExp").onclick=exportBackup; $("#stProg").onclick=exportProgress; $("#bkIn").onchange=importBackup;
 }
-function calibrate(){
+async function calibrate(){
+  if(!await Audio.wake()){ $("#calOut").textContent="The sound is asleep. Tap the button again."; return; }
   const ctx=Audio.ensure(); const beat=.6, n=8, t0=ctx.currentTime+.6, perf0=performance.now()/1000+.6; const taps=[];
   for(let i=0;i<n;i++) Audio.click(t0+i*beat,i===0);
   $("#calOut").textContent="Tap any key on each click…";
@@ -3016,7 +3044,11 @@ function readSetupCode(v){ try{ v=v.trim(); if(!v.startsWith("PR1.")) return nul
   renderLibrary(); MidiIn.init(); Audio.loadPiano();
   Cloud.load(); renderCloudPill(); $("#cloudPill").onclick=openAccount;
   if(Cloud.on) Cloud.sync();
-  document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") Cloud.sync(); });
+  document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible"){ Audio.ctx&&Audio.nudge(); if(S.running) holdWake(); tellCut(); Cloud.sync(); } else interruptRun(); });
+  window.addEventListener("pagehide",interruptRun);
+  for(const e of ["touchend","click","keydown"]) document.addEventListener(e,()=>Audio.touch(),{capture:true,passive:true});
+  // some iPad browsers don't report being locked: a gap in this timer means the page was asleep
+  let beat=Date.now(); setInterval(()=>{ const n=Date.now(); if(n-beat>4000){ interruptRun(); tellCut(); } beat=n; },1000);
   window.addEventListener("online",()=>Cloud.sync());
   setInterval(()=>{ if(document.visibilityState==="visible"&&!S.running) Cloud.sync(); },60000);
 })();
