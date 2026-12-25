@@ -8,30 +8,30 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap">
 <style>
-/* Layout: late-night practice studio. Brass light on a midnight stage; the score sits on warm paper,
+/* Layout: late-night practice studio. Orchid and pink light on a plum stage; the score sits on plain paper,
    a live 88-key strip under it shows what to play next and what you're playing. */
 :root{
-  --bg:#ECEEF5; --bg-glow:rgba(217,154,43,.16); --surface:#FFFFFF; --surface-2:#F3F4FA; --ink:#11152A; --muted:#5B6280; --line:#D7DBEA;
-  --accent:#E3A33A; --accent-ink:#1B1204; --accent-text:#94600C; --cool:#5262E6; --cool-soft:rgba(82,98,230,.12);
+  --bg:#F2EDFA; --bg-glow:rgba(240,80,165,.2); --surface:#FFFFFF; --surface-2:#F7F2FC; --ink:#1D1030; --muted:#665A80; --line:#E0D6EF;
+  --accent:#A32FD6; --accent-ink:#FFFFFF; --accent-text:#8A1FBD; --cool:#5262E6; --cool-soft:rgba(82,98,230,.12);
   --good:#14935A; --bad:#D93F36; --warn:#B87300; --gold:#E3A33A;
-  --paper:#FFFFFF; --paper-line:#E1E3EC; --kbd-bg:#151A31; --key-w:#F7F7FA; --key-b:#151A31;
-  --shadow:0 1px 2px rgba(17,21,42,.06),0 8px 24px rgba(17,21,42,.08);
+  --paper:#FFFFFF; --paper-line:#E1E3EC; --kbd-bg:#241138; --key-w:#F9F7FB; --key-b:#241138;
+  --shadow:0 1px 2px rgba(45,16,70,.06),0 8px 24px rgba(45,16,70,.09);
   --f-display:"Bricolage Grotesque","Space Grotesk",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --f-body:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --f-mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   --r:16px; --tap:44px; color-scheme:light;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
-  --bg:#090D1B; --bg-glow:rgba(240,180,76,.11); --surface:#111731; --surface-2:#182043; --ink:#ECEFF8; --muted:#8D95B6; --line:#252D52;
-  --accent:#F0B44C; --accent-ink:#1A1205; --accent-text:#F3BE62; --cool:#8D99FF; --cool-soft:rgba(141,153,255,.14);
+  --bg:#12081F; --bg-glow:rgba(255,92,180,.17); --surface:#1E1033; --surface-2:#2A1846; --ink:#F4ECFB; --muted:#AA98C5; --line:#3A2559;
+  --accent:#DD78FF; --accent-ink:#22062F; --accent-text:#E89BFF; --cool:#8D99FF; --cool-soft:rgba(141,153,255,.14);
   --good:#45D483; --bad:#FF6E6E; --warn:#FFB547; --gold:#F0B44C;
-  --paper:#FBF9F4; --paper-line:#2A3155; --kbd-bg:#05081A; --key-w:#E7E9F1; --key-b:#0C1024;
+  --paper:#FBF9F4; --paper-line:#3A2559; --kbd-bg:#0B0416; --key-w:#EDE8F3; --key-b:#180A2A;
   --shadow:0 1px 2px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.35); color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#090D1B; --bg-glow:rgba(240,180,76,.11); --surface:#111731; --surface-2:#182043; --ink:#ECEFF8; --muted:#8D95B6; --line:#252D52;
-  --accent:#F0B44C; --accent-ink:#1A1205; --accent-text:#F3BE62; --cool:#8D99FF; --cool-soft:rgba(141,153,255,.14);
+  --bg:#12081F; --bg-glow:rgba(255,92,180,.17); --surface:#1E1033; --surface-2:#2A1846; --ink:#F4ECFB; --muted:#AA98C5; --line:#3A2559;
+  --accent:#DD78FF; --accent-ink:#22062F; --accent-text:#E89BFF; --cool:#8D99FF; --cool-soft:rgba(141,153,255,.14);
   --good:#45D483; --bad:#FF6E6E; --warn:#FFB547; --gold:#F0B44C;
-  --paper:#FBF9F4; --paper-line:#2A3155; --kbd-bg:#05081A; --key-w:#E7E9F1; --key-b:#0C1024;
+  --paper:#FBF9F4; --paper-line:#3A2559; --kbd-bg:#0B0416; --key-w:#EDE8F3; --key-b:#180A2A;
   --shadow:0 1px 2px rgba(0,0,0,.35),0 12px 32px rgba(0,0,0,.35); color-scheme:dark}
 
 *{box-sizing:border-box}
@@ -71,7 +71,7 @@ h1,h2,h3{font-family:var(--f-display);letter-spacing:-.02em;margin:0;text-wrap:b
 .btn{min-height:var(--tap);padding:0 18px;border-radius:999px;border:1px solid var(--line);background:var(--surface);font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;transition:transform .08s,border-color .15s}
 .btn:hover{border-color:var(--cool)}
 .btn:active{transform:scale(.98)}
-.btn.primary{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 88%,#fff),var(--accent));border-color:var(--accent);color:var(--accent-ink);box-shadow:0 6px 18px color-mix(in srgb,var(--accent) 30%,transparent)}
+.btn.primary{background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 80%,#FF3D9A),var(--accent));border-color:var(--accent);color:var(--accent-ink);box-shadow:0 6px 18px color-mix(in srgb,var(--accent) 30%,transparent)}
 .btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
 .btn.stop{background:var(--bad);border-color:var(--bad);color:#fff;box-shadow:0 6px 18px color-mix(in srgb,var(--bad) 30%,transparent)}
 .btn.small{min-height:36px;padding:0 14px;font-size:14px}
@@ -188,7 +188,7 @@ label.field input,label.field select{color:var(--ink);font-weight:400;font-size:
 .pickrow button{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);font-weight:600;text-align:left}
 .pickrow button .sw{width:10px;height:10px;border-radius:50%;background:hsl(var(--hue,40) 75% 58%)}
 .pickrow button .count{margin-left:auto;color:var(--muted);font:500 12px var(--f-mono)}
-.kindtag{font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:var(--accent-soft,rgba(255,170,60,.18));color:var(--accent-text,inherit)}
+.kindtag{font-size:11px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:var(--accent-soft,rgba(163,47,214,.14));color:var(--accent-text,inherit)}
 .bandnote{font-size:12px;padding:0 4px;max-width:260px}
 .sample{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:var(--accent-text);margin-bottom:2px}
 
@@ -234,7 +234,7 @@ label.field input,label.field select{color:var(--ink);font-weight:400;font-size:
 #osmd .ghost s{position:absolute;left:-35%;width:170%;height:2px;background:#D93F36;opacity:.8}
 #osmd .ghost u{position:absolute;left:calc(100% + 4px);top:50%;transform:translateY(-50%);color:#D93F36;font:700 11px var(--f-mono);text-decoration:none;white-space:nowrap;background:var(--paper);padding:0 3px;border-radius:4px}
 @keyframes ghostIn{from{opacity:0;transform:translate(-50%,-50%) scale(1.6)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
-#osmd .curbar{position:absolute;pointer-events:none;z-index:2;border-radius:10px;background:linear-gradient(180deg,rgba(227,163,58,.10),rgba(227,163,58,.05));box-shadow:inset 0 0 0 1px rgba(227,163,58,.22);opacity:0;transition:left .28s cubic-bezier(.3,.7,.3,1),width .28s cubic-bezier(.3,.7,.3,1),opacity .3s}
+#osmd .curbar{position:absolute;pointer-events:none;z-index:2;border-radius:10px;background:linear-gradient(180deg,rgba(163,47,214,.08),rgba(163,47,214,.04));box-shadow:inset 0 0 0 1px rgba(163,47,214,.2);opacity:0;transition:left .28s cubic-bezier(.3,.7,.3,1),width .28s cubic-bezier(.3,.7,.3,1),opacity .3s}
 #osmd .curbar.on{opacity:1}#osmd .curbar.jump{transition:opacity .3s}
 #osmd .dim{position:absolute;pointer-events:none;background:var(--paper);opacity:.72;z-index:2;transition:opacity .2s}
 /* count-in: fixed to the middle of the screen (not the score, which may be scrolled), above everything drawn on the score */
@@ -373,7 +373,7 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
 .srsheet .tile2{background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:2px;min-width:0}
 .srsheet .tile2 span{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}.srsheet .tile2 b{font-size:26px;line-height:1.2}.srsheet .tile2 em{font-style:normal;font-size:12px;color:var(--muted)}
 .srdots{display:flex;gap:10px;justify-content:center}.srdots i{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font:700 14px var(--f-mono);font-style:normal;background:var(--surface-2);border:2px solid var(--line);color:var(--muted)}
-.srdots i.next{border-color:var(--accent);color:var(--ink)}.srdots i.good{background:rgba(20,147,90,.14);border-color:var(--good);color:var(--good)}.srdots i.ok{background:rgba(227,163,58,.15);border-color:var(--accent);color:var(--accent-text)}.srdots i.low{background:rgba(217,63,54,.1);border-color:var(--bad);color:var(--bad)}
+.srdots i.next{border-color:var(--accent);color:var(--ink)}.srdots i.good{background:rgba(20,147,90,.14);border-color:var(--good);color:var(--good)}.srdots i.ok{background:rgba(163,47,214,.14);border-color:var(--accent);color:var(--accent-text)}.srdots i.low{background:rgba(217,63,54,.1);border-color:var(--bad);color:var(--bad)}
 .srexam{background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:10px 14px;font-size:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .srspark{width:100%;height:64px}.srspark rect{fill:var(--cool);opacity:.45}.srspark rect.full{opacity:1}
 @media (max-width:640px){.srsheet .tiles{grid-template-columns:1fr 1fr}}
@@ -419,8 +419,8 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
 <div class="app">
   <header class="top">
     <div class="brand">
-      <svg viewBox="0 0 34 34" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFD58A"/><stop offset="1" stop-color="#E39A2D"/></linearGradient></defs>
-        <rect x="1" y="1" width="32" height="32" rx="10" fill="url(#lg)"/><g fill="#1A1205"><rect x="8" y="8" width="3.4" height="18" rx="1.7"/><rect x="15.3" y="8" width="3.4" height="18" rx="1.7"/><rect x="22.6" y="8" width="3.4" height="11" rx="1.7"/></g></svg>
+      <svg viewBox="0 0 34 34" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF7CC8"/><stop offset="1" stop-color="#8A35EE"/></linearGradient></defs>
+        <rect x="1" y="1" width="32" height="32" rx="10" fill="url(#lg)"/><g fill="#FFFFFF"><rect x="8" y="8" width="3.4" height="18" rx="1.7"/><rect x="15.3" y="8" width="3.4" height="18" rx="1.7"/><rect x="22.6" y="8" width="3.4" height="11" rx="1.7"/></g></svg>
       <span>Practice <em>Room</em></span>
     </div>
     <div class="spacer"></div>
@@ -2705,7 +2705,7 @@ function celebrate(level){
   if(matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const cv=document.createElement("canvas"); cv.className="confetti"; document.body.appendChild(cv); const dpr=devicePixelRatio||1;
   cv.width=innerWidth*dpr; cv.height=innerHeight*dpr; const g=cv.getContext("2d"); g.scale(dpr,dpr);
-  const cols=["#F0B44C","#FFD877","#5262E6","#8D99FF","#45D483","#FF6E6E","#ffffff"]; const n=level>=3?220:level===2?150:90;
+  const cols=["#F0B44C","#FFD877","#FF7CC8","#A32FD6","#5262E6","#8D99FF","#45D483","#FF6E6E","#ffffff"]; const n=level>=3?220:level===2?150:90;
   const parts=Array.from({length:n},()=>({x:innerWidth/2+(Math.random()-.5)*120,y:innerHeight*.42,vx:(Math.random()-.5)*14,vy:-Math.random()*13-4,r:Math.random()*Math.PI,vr:(Math.random()-.5)*.3,w:6+Math.random()*6,h:3+Math.random()*4,c:cols[Math.random()*cols.length|0]}));
   const t0=performance.now(); const frame=now=>{ const k=(now-t0)/1000; g.clearRect(0,0,innerWidth,innerHeight);
     for(const p of parts){ p.vy+=.38; p.vx*=.99; p.x+=p.vx; p.y+=p.vy; p.r+=p.vr; g.save(); g.globalAlpha=Math.max(0,1-k/2.2); g.translate(p.x,p.y); g.rotate(p.r); g.fillStyle=p.c; g.fillRect(-p.w/2,-p.h/2,p.w,p.h); g.restore(); }
