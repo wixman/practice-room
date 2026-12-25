@@ -2469,12 +2469,16 @@ function timedRun(kind,opts){
   const holding=new Map(), CUT="#E8890C";
   const onMidi=e=>{ const t=e.t-S.settings.latency/1000-perfStart;
     if(!e.on){ const x=holding.get(e.midi); holding.delete(e.midi);
-      if(x&&!x.n.grace&&!x.n.stac&&x.n.dq>=1-1e-6){ const d=noteTime(x.n,clk).d; if(t-x.on<.5*d){ x.short=true; View.color(x.n.q,x.n.midi,CUT); } }
+      if(x&&!x.n.grace&&!x.n.stac&&x.n.dq>=1-1e-6){ const d=noteTime(x.n,clk).d; const again=exp.some(y=>y!==x&&y.n.midi===e.midi&&y.t>x.t+.03&&y.t<x.t+d-.03); // the other hand needs this key back
+        if(t-x.on<.5*d&&!again){ x.short=true; View.color(x.n.q,x.n.midi,CUT); } }
       return; }
     // grace notes: anything from a little before the crush up to the main note's window counts
     let best=null,bd=1e9; for(const x of exp){ if(x.hit||x.missed||x.n.midi!==e.midi) continue; const d=t-x.t; const lo=x.n.grace?-(win+.25):-win;
       if(d>=lo&&d<=win&&Math.abs(d)<bd){best=x;bd=Math.abs(d);} if(x.t>t+win+.3) break; }
-    if(best){ best.hit=true; best.on=t; holding.set(e.midi,best); hits++; View.color(best.n.q,best.n.midi,"#14935A"); Kbd.pulse(e.midi,"ok"); $("#sHit").textContent=hits;
+    if(best){ best.hit=true; best.on=t; holding.set(e.midi,best); hits++;
+      // the same key written for both hands (or two voices) at the same moment is one press: it counts for all of them
+      if(!best.n.grace) for(const x of exp){ if(x.t>best.t+.03) break; if(x!==best&&!x.hit&&!x.missed&&!x.n.grace&&x.n.midi===e.midi&&Math.abs(x.t-best.t)<=.03){ x.hit=true; x.on=t; hits++; if(x.n.dq>holding.get(e.midi).n.dq) holding.set(e.midi,x); } }
+      View.color(best.n.q,best.n.midi,"#14935A"); Kbd.pulse(e.midi,"ok"); $("#sHit").textContent=hits;
       if(!best.n.grace){ errs.push(t-best.t); $("#sTiming").style.left=(54+clamp((t-best.t)/win,-1,1)*54)+"px"; } }
     else if(tolerated.some(g=>g.midi===e.midi&&t>=g.t-win-.25&&t<=g.t+win)){ Kbd.pulse(e.midi,"ok"); }
     else if(impWins.some(w=>t>=w.a&&t<=w.b&&e.midi>w.mx)){ Kbd.pulse(e.midi,"ok"); }
