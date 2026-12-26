@@ -924,13 +924,23 @@ const Audio={ ctx:null, master:null, pianoBus:null, clickBus:null, samples:null,
   /* Locking an iPad (or a call, Siri, another app) halts the audio clock, and iOS can leave it halted or unreliable afterwards.
      "stale" means that may have happened: the next touch builds a fresh audio engine, which is what reopening the app used to do. */
   stale:false,
+  /* iOS only lets a sound engine start from a real touch, so never build a new one at any other moment: it would be born asleep */
+  canStart(){ const u=navigator.userActivation; return !u||u.isActive; },
+  retired:null,
+  retire(old){ if(!old) return; old.onstatechange=null; const shut=c=>{ try{ const p=c.close(); if(p&&p.catch) p.catch(()=>{}); }catch(e){} };
+    if(this.retired) shut(this.retired); this.retired=old; // closing it at once can take the new engine's sound down with it, so wait until that one is running
+    const t0=performance.now(), look=()=>{ if(this.retired!==old) return; if((this.ctx&&this.ctx.state==="running")||performance.now()-t0>6000){ this.retired=null; setTimeout(()=>shut(old),400); } else setTimeout(look,200); }; setTimeout(look,300); },
   rebuild(){ const old=this.ctx; this.ctx=null; this.stale=false; Band.srcs.clear(); Band.bus=null; this.makeCtx(); if(Band.status!=="idle") Band.makeBus(); this.nudge();
-    if(old){ old.onstatechange=null; try{ const p=old.close(); if(p&&p.catch) p.catch(()=>{}); }catch(e){} } },
-  touch(){ if(!this.ctx||timedRunning()) return; if(this.stale) this.rebuild(); else if(this.ctx.state!=="running") this.nudge(); },
+    this.retire(old); },
+  touch(e){ if(!this.ctx||timedRunning()||(e&&!e.isTrusted)) return; if(this.stale&&this.canStart()) this.rebuild(); else if(this.ctx.state!=="running") this.nudge(); },
   moving(ms){ return new Promise(res=>{ const c=this.ctx, cold=c.state!=="running", from=c.currentTime, t0=performance.now();
     const look=()=>{ if(c===this.ctx&&c.state==="running"&&c.currentTime-from>(cold?.06:.001)) return res(true); if(performance.now()-t0>ms) return res(false); setTimeout(look,12); }; look(); }); },
   /* resolves true once the audio clock is really running; nothing may be timed against it before that */
-  async wake(){ this.ensure(); if(await this.moving(900)) return true; this.rebuild(); return this.moving(900); },
+  async wake(){ this.ensure(); if(await this.moving(900)) return true;
+    // slow, not dead: an iPad can take a few seconds after a lock. Keep the same engine and keep asking, instead of starting again
+    for(let i=0;i<4;i++){ const c=this.ctx; if(c.state==="running"){ try{ await Promise.race([c.suspend(),new Promise(r=>setTimeout(r,300))]); }catch(e){} } // says it's running but the clock is stuck
+      this.nudge(); if(await this.moving(900)) return true; }
+    return false; },
   setVolumes(){ if(!this.pianoBus) return; const s=(typeof S!=="undefined"&&S.settings)||{}; this.pianoBus.gain.value=(s.pianoVol??80)/100; this.clickBus.gain.value=(s.metroVol??70)/100; if(typeof Band!=="undefined") Band.setVolumes(); },
   impulse(sec){ const c=this.ctx, n=Math.floor(c.sampleRate*sec), b=c.createBuffer(2,n,c.sampleRate);
     for(let ch=0;ch<2;ch++){ const d=b.getChannelData(ch); for(let i=0;i<n;i++){ const k=i/n; d[i]=(Math.random()*2-1)*Math.pow(1-k,3.2)*(i<c.sampleRate*.012?i/(c.sampleRate*.012):1); } } return b; },
@@ -2434,11 +2444,22 @@ function startListen(){ runTimed("listen"); }
 /* wait for the audio clock before setting up a run, so the clicks, the count-in and the score all start from the same moment */
 function runTimed(kind,opts={}){
   if(S.waking) return; const tok=S.waking={}, p=S.cur, mode=S.mode;
-  Audio.wake().then(ok=>{ if(S.waking!==tok) return; S.waking=null; if(S.running||S.cur!==p||S.mode!==mode||$("#viewPlayer").hidden) return;
-    if(!ok){ Audio.stale=true; toast("The sound is asleep. Tap the screen, then press Start."); return; }
+  const slow=setTimeout(()=>{ if(S.waking===tok) toast("Waking the sound…"); },900);
+  Audio.wake().then(ok=>{ clearTimeout(slow); if(S.waking!==tok) return; S.waking=null; if(S.running||S.cur!==p||S.mode!==mode||$("#viewPlayer").hidden) return;
+    if(!ok){ Audio.stale=true; soundCard(kind,opts); return; }
     timedRun(kind,opts); });
 }
+/* the sound won't start by itself: one real tap builds a fresh engine and starts the run straight away; reopening the app is the last resort */
+let soundTries=0;
+function soundCard(kind,opts){
+  const again=soundTries>0; soundTries++;
+  sheet(`<div style="text-align:center"><h2>${again?"Still no sound":"The sound is asleep"}</h2><p class="note">${again?"The iPad isn't letting the sound start. Reopening the app fixes it, and your progress is saved.":"This can happen after the iPad has been locked."}</p>
+    <div class="row" style="justify-content:center"><button class="btn${again?"":" primary"}" id="sndGo">${again?"Try again":"Wake it and start"}</button>${again?'<button class="btn primary" id="sndRe">Reopen the app</button>':""}</div></div>`);
+  $("#sndGo").onclick=()=>{ if(Audio.stale) Audio.rebuild(); else Audio.nudge(); closeSheet(); runTimed(kind,opts); };
+  const re=$("#sndRe"); if(re) re.onclick=()=>location.reload();
+}
 function timedRun(kind,opts){
+  soundTries=0;
   const {qs,qe,full}=range();
   const notes= kind==="listen" ? S.score.notes.filter(n=>n.q>=qs-1e-6&&n.q<qe-1e-6) : activeNotes(qs,qe);
   if(!notes.length){ toast("No notes for this hand in these bars."); return; }
@@ -3057,7 +3078,7 @@ function readSetupCode(v){ try{ v=v.trim(); if(!v.startsWith("PR1.")) return nul
   if(Cloud.on) Cloud.sync();
   document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible"){ Audio.ctx&&Audio.nudge(); if(S.running) holdWake(); tellCut(); Cloud.sync(); } else interruptRun(); });
   window.addEventListener("pagehide",interruptRun);
-  for(const e of ["touchend","click","keydown"]) document.addEventListener(e,()=>Audio.touch(),{capture:true,passive:true});
+  for(const e of ["touchend","click","keydown"]) document.addEventListener(e,ev=>Audio.touch(ev),{capture:true,passive:true});
   // some iPad browsers don't report being locked: a gap in this timer means the page was asleep
   let beat=Date.now(); setInterval(()=>{ const n=Date.now(); if(n-beat>4000){ interruptRun(); tellCut(); } beat=n; },1000);
   window.addEventListener("online",()=>Cloud.sync());
