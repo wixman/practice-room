@@ -592,8 +592,51 @@ const DB={ db:null, ok:false, opening:null, mem:{pieces:new Map(),collections:ne
       catch(e){ const closing=/clos|InvalidState|abort/i.test((e&&(e.name+" "+e.message))||"");
         if(attempt<2&&closing){ try{ this.db&&this.db.close(); }catch(_){} this.db=null; continue; } throw e; } } },
   async all(store){ if(!this.ok) return [...this.mem[store].values()]; return this.run(store,"readonly",s=>s.getAll()); },
-  async put(store,obj){ if(!this.ok){ this.mem[store].set(obj.id,structuredClone(obj)); return; } return this.run(store,"readwrite",s=>{ s.put(obj); return null; }); },
-  async del(store,id){ if(!this.ok){ this.mem[store].delete(id); return; } return this.run(store,"readwrite",s=>{ s.delete(id); return null; }); }
+  async put(store,obj){ if(store==="pieces") await Scores.stow([obj]); if(!this.ok){ this.mem[store].set(obj.id,structuredClone(obj)); return; } return this.run(store,"readwrite",s=>{ s.put(obj); return null; }); },
+  async putMany(store,objs){ if(!objs.length) return; if(store==="pieces") await Scores.stow(objs); if(!this.ok){ for(const o of objs) this.mem[store].set(o.id,structuredClone(o)); return; } return this.run(store,"readwrite",s=>{ for(const o of objs) s.put(o); return null; }); },
+  async delMany(store,ids){ if(!ids.length) return; if(store==="pieces") Scores.drop(ids); if(!this.ok){ for(const i of ids) this.mem[store].delete(i); return; } return this.run(store,"readwrite",s=>{ for(const i of ids) s.delete(i); return null; }); },
+  async del(store,id){ if(store==="pieces") Scores.drop([id]); if(!this.ok){ this.mem[store].delete(id); return; } return this.run(store,"readwrite",s=>{ s.delete(id); return null; }); }
+};
+
+/* ================= scores, kept apart from the library =================
+   A piece in the library is just its title, settings and history (p.hasXml says it has a score). The score itself is big, so it lives
+   compressed in its own database and is only read when the piece is opened. Same for the Learn section counts, worked out once per piece.
+   Safety rule: a score is only ever taken off a piece after its copy here has been written. */
+const Scores={ db:null, ok:false, opening:null, mem:new Map(),
+  connect(){ if(this.db) return Promise.resolve(this.db); if(this.opening) return this.opening;
+    this.opening=new Promise((res,rej)=>{ const r=indexedDB.open("practice-room-scores",1);
+      r.onupgradeneeded=()=>{ for(const n of ["scores","info"]) if(!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n,{keyPath:"id"}); };
+      r.onsuccess=()=>{ const d=r.result; d.onclose=()=>{ if(this.db===d) this.db=null; }; d.onversionchange=()=>{ d.close(); if(this.db===d) this.db=null; }; this.db=d; res(d); };
+      r.onerror=()=>rej(r.error); r.onblocked=()=>rej(new Error("database blocked")); }).finally(()=>{ this.opening=null; });
+    return this.opening; },
+  async open(){ try{ await this.connect(); this.ok=DB.ok; }catch(e){ console.warn("score storage unavailable",e); this.ok=false; } },
+  run(store,mode,fn){ return DB.run.call(this,store,mode,fn); },
+  async pack(txt){ if(typeof CompressionStream==="undefined") return {xml:txt};
+    return {z:await new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()}; },
+  async unpack(rec){ if(!rec) return null; if(rec.xml!=null) return rec.xml;
+    return new Response(new Blob([rec.z]).stream().pipeThrough(new DecompressionStream("gzip"))).text(); },
+  /* take the scores off these pieces and store them; if that fails they simply stay on the piece, as before */
+  async stow(ps){
+    const todo=ps.filter(p=>p.xml).map(p=>({p,xml:p.xml})); for(const t of todo) t.p.hasXml=true;
+    if(!todo.length||!this.ok) return;
+    try{ const recs=[]; for(const t of todo) recs.push({id:t.p.id,...await this.pack(t.xml)});
+      await this.run("scores","readwrite",s=>{ for(const x of recs) s.put(x); return null; });
+      for(const t of todo) if(t.p.xml===t.xml) delete t.p.xml; }
+    catch(e){ console.warn("storing scores",e); } },
+  async get(p){ if(!p) return null; if(p.xml) return p.xml; if(!this.ok) return null;
+    const xml=await this.unpack(await this.run("scores","readonly",s=>s.get(p.id))); return xml||null; },
+  drop(ids){ for(const i of ids) secCache.delete(i); if(!this.ok) return; for(const n of ["scores","info"]) this.run(n,"readwrite",s=>{ for(const i of ids) s.delete(i); return null; }).catch(()=>{}); },
+  async keys(){ return new Set(await this.run("scores","readonly",s=>s.getAllKeys())); },
+  async loadInfo(){ if(!this.ok) return; try{ for(const x of await this.run("info","readonly",s=>s.getAll())) secCache.set(x.id,{...x,keys:new Set(x.keys)}); }catch(e){ console.warn(e); } },
+  saveInfo(list){ if(!this.ok||!list.length) return; this.run("info","readwrite",s=>{ for(const x of list) s.put({...x,keys:[...x.keys]}); return null; }).catch(e=>console.warn(e)); },
+  /* one-time move of an older library, a few pieces at a time so memory stays low; safe to interrupt, it carries on next start */
+  async migrate(onStep){
+    if(!this.ok) return; const meta=await DB.all("meta"); if(meta.some(x=>x.id==="scoresSplit")) return;
+    const ids=await DB.run("pieces","readonly",s=>s.getAllKeys()); let failed=false;
+    for(let k=0;k<ids.length;k+=20){ const chunk=ids.slice(k,k+20), got=[]; onStep(k,ids.length);
+      await DB.run("pieces","readonly",s=>{ for(const i of chunk){ const q=s.get(i); q.onsuccess=()=>{ if(q.result&&q.result.xml) got.push(q.result); }; } return null; });
+      if(!got.length) continue; await DB.putMany("pieces",got); if(got.some(p=>p.xml)){ failed=true; break; } }
+    if(!failed) await DB.put("meta",{id:"scoresSplit",at:Date.now()}); }
 };
 
 /* ================= MusicXML file reading ================= */
@@ -1522,6 +1565,15 @@ async function saveSettings(){ S.settings.updated=Date.now(); await DB.put("meta
 async function savePiece(p){ if(p&&p.transient) return; p.updated=Date.now(); await DB.put("pieces",p); Cloud.soon(); }
 async function saveCol(c){ c.updated=Date.now(); if(c.sample) delete c.sample; await DB.put("collections",c); Cloud.soon(); }
 
+/* find a piece by id without walking the whole library */
+const pieceIx={ref:null,len:-1,map:new Map()};
+function pieceIndex(id){
+  const fresh=()=>pieceIx.ref===S.pieces&&pieceIx.len===S.pieces.length;
+  const build=()=>{ pieceIx.map=new Map(S.pieces.map((p,i)=>[p.id,i])); pieceIx.ref=S.pieces; pieceIx.len=S.pieces.length; };
+  if(!fresh()) build(); let i=pieceIx.map.get(id); if(i!==undefined&&(!S.pieces[i]||S.pieces[i].id!==id)){ build(); i=pieceIx.map.get(id); } return i===undefined?-1:i; }
+function pieceById(id){ return S.pieces[pieceIndex(id)]; }
+function sortedIds(){ const s=new Set(); for(const c of S.collections) for(const id of c.pieceIds) s.add(id); return s; } // every piece that's in some collection
+
 /* sample piece so a new library isn't empty */
 function sampleXML(){
   const rh=["C4","D4","E4","F4","G4","F4","E4","D4","C4","E4","G4","E4","C4","D4","E4","C4"], lh=[["C3",4],["G2",4],["C3",4],["C3",4]];
@@ -1549,7 +1601,7 @@ function pieceProgress(p){ // 0..1: songs by stars on the best full run, exercis
   if(isSong(p)){ const b=bestRun(p); return b?starsFor(b.score)/3:0; }
   const info=sectionCount(p); if(info===null){ fillSectionCounts(); return 0; } if(!info.total) return 0;
   const e=p.learn?Object.entries(p.learn.cells||{}).filter(([k,c])=>c.earned&&info.keys.has(k)).length:0; return e/info.total; }
-function colProgress(c){ const ps=c.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).filter(p=>p&&p.xml); if(!ps.length) return {pct:0,done:0,n:0};
+function colProgress(c){ const ps=c.pieceIds.map(id=>pieceById(id)).filter(p=>p&&p.hasXml); if(!ps.length) return {pct:0,done:0,n:0};
   return {pct:ps.reduce((a,p)=>a+pieceProgress(p),0)/ps.length,done:ps.filter(pieceDone).length,n:ps.length}; }
 /* ================= In Rotation =================
    Collections you're cycling through. Order is c.rot.at ascending: once you play any piece in a collection
@@ -1573,33 +1625,43 @@ function renderRotNav(){
     : `<div class="rotempty">Open a collection and press <b>+ In Rotation</b>. Once you've practised it, it moves to the bottom.</div>`; }
 function syncRotBtn(col){ const b=$("#rotBtn"); if(!b||!col) return; const on=!!col.rot; b.setAttribute("aria-pressed",on);
   b.textContent=on?"✓ In Rotation":"+ In Rotation"; b.title=on?"In your rotation. Click to take it out":"Add this collection to your practice rotation"; }
+const byTitleOrder=new Intl.Collator(undefined,{numeric:true}).compare;
 function listPieces(){
-  let arr=S.pieces.filter(p=>p.xml); const v=S.view; let col=null;
+  let arr=S.pieces.filter(p=>p.hasXml); const v=S.view; let col=null;
   if(v.list==="recent") arr=arr.filter(p=>p.lastPlayed).sort((a,b)=>b.lastPlayed-a.lastPlayed);
   else if(v.list==="nogold") arr=arr.filter(p=>{ const b=bestRun(p); return !b||starsFor(b.score)<3; });
-  else if(v.list==="unsorted") arr=arr.filter(p=>!S.collections.some(c=>c.pieceIds.includes(p.id)));
-  else if(v.list!=="all"&&v.list!=="home"){ col=S.collections.find(c=>c.id===v.list); arr=col?col.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).filter(Boolean):[]; }
+  else if(v.list==="unsorted") { const inCol=sortedIds(); arr=arr.filter(p=>!inCol.has(p.id)); }
+  else if(v.list!=="all"&&v.list!=="home"){ col=S.collections.find(c=>c.id===v.list); arr=col?col.pieceIds.map(id=>pieceById(id)).filter(Boolean):[]; }
   if(v.tag) arr=arr.filter(p=>(p.tags||[]).includes(v.tag));
   if(v.q){ const q=v.q.toLowerCase(); arr=arr.filter(p=>p.title.toLowerCase().includes(q)||(p.tags||[]).some(t=>t.toLowerCase().includes(q))); }
   const s=v.sort, sc=p=>{ const b=bestRun(p,{fullOnly:false}); return b?b.score:-1; };
-  if(s==="title") arr.sort((a,b)=>a.title.localeCompare(b.title,undefined,{numeric:true}));
+  if(s==="title") arr.sort((a,b)=>byTitleOrder(a.title,b.title));
   else if(s==="recent") arr.sort((a,b)=>(b.lastPlayed||0)-(a.lastPlayed||0));
   else if(s==="added") arr.sort((a,b)=>b.added-a.added);
   else if(s==="best") arr.sort((a,b)=>sc(b)-sc(a));
   else if(s==="worst") arr.sort((a,b)=>sc(a)-sc(b));
-  else if(s==="manual"&&!col&&v.list!=="recent") arr.sort((a,b)=>a.title.localeCompare(b.title,undefined,{numeric:true}));
+  else if(s==="manual"&&!col&&v.list!=="recent") arr.sort((a,b)=>byTitleOrder(a.title,b.title));
   return {arr,col};
 }
 /* Learn section counts for the library cards: worked out in the background, one piece at a time, and cached */
-const secCache=new Map(); let secTimer=null; // value: {sections,total,keys:Set,keyText}
-const secKey=p=>p.id+"|"+(p.xmlRev||p.added||"")+"|"+(S.settings.learnBars||4)+"|"+JSON.stringify(p.sections||null);
-function sectionCount(p){ return secCache.has(secKey(p))?secCache.get(secKey(p)):null; }
-function fillSectionCounts(){ if(secTimer) return;
-  const step=()=>{ const p=S.pieces.find(x=>x.xml&&sectionCount(x)===null); if(!p){ secTimer=null; if(!$("#viewLibrary").hidden) renderLibrary(); return; }
-    try{ const sc=parseScore(p.xml), plan=makeLearnPlan(sc,S.settings.learnBars||4,p.sections), cells=planCells(plan);
-      secCache.set(secKey(p),{sections:plan.units.reduce((n,u)=>n+u.sections.length,0),total:cells.length,keys:new Set(cells.map(c=>c.key)),keyText:keyLabel(sc),units:plan.multi?plan.units.length:0}); }
-    catch(e){ secCache.set(secKey(p),{sections:0,total:0,keys:new Set(),keyText:""}); }
-    secTimer=setTimeout(step,0); };
+const secCache=new Map(); let secTimer=null; // piece id -> {k,sections,total,keys:Set,keyText,units}; saved, so it's only worked out again if the score or section length changes
+const secKey=p=>(p.xmlRev||p.added||"")+"|"+(S.settings.learnBars||4)+"|"+(p.sections?JSON.stringify(p.sections):"");
+function sectionCount(p){ const c=secCache.get(p.id); return c&&c.k===secKey(p)?c:null; }
+function countSections(p,xml,sc){ let info;
+  try{ sc=sc||parseScore(xml); const plan=makeLearnPlan(sc,S.settings.learnBars||4,p.sections), cells=planCells(plan);
+    info={sections:plan.units.reduce((n,u)=>n+u.sections.length,0),total:cells.length,keys:new Set(cells.map(c=>c.key)),keyText:keyLabel(sc),units:plan.multi?plan.units.length:0}; }
+  catch(e){ info={sections:0,total:0,keys:new Set(),keyText:"",units:0}; }
+  info.id=p.id; info.k=secKey(p); secCache.set(p.id,info); return info; }
+function fillSectionCounts(){ if(secTimer) return; let at=0, did=0, batch=[]; const need=S.pieces.filter(p=>p.hasXml&&sectionCount(p)===null), todo=[...need.filter(p=>p.learn),...need.filter(p=>!p.learn)], begun=todo.filter(p=>p.learn).length; // pieces you've started come first
+  const flush=()=>{ Scores.saveInfo(batch); batch=[]; };
+  const step=async()=>{
+    if(S.running||$("#viewLibrary").hidden){ flush(); secTimer=setTimeout(step,1500); return; } // never compete with playing
+    while(at<todo.length&&(!todo[at].hasXml||sectionCount(todo[at])!==null||pieceById(todo[at].id)!==todo[at])) at++;
+    const p=todo[at]; if(!p){ flush(); secTimer=null; if(did&&!$("#viewLibrary").hidden) renderLibrary(); return; }
+    let xml=null; try{ xml=await Scores.get(p); }catch(e){} at++; did++;
+    const info=countSections(p,xml); if(xml) batch.push(info); if(batch.length>=25) flush();
+    if(S.view.list==="home"&&!S.view.q&&!S.view.tag&&(did===begun||did%600===0)&&$("#scrim").hidden) renderLibrary();
+    secTimer=setTimeout(step,4); };
   secTimer=setTimeout(step,30); }
 function renderLibrary(){
   const v=S.view;
@@ -1610,12 +1672,12 @@ function renderLibrary(){
     +(()=>{ const d=(S.settings.sr&&S.settings.sr.days&&S.settings.sr.days[srToday()])||{scores:[]}; const n=Math.min(d.scores.length,SR_READS); return `<button class="navitem srnav${n<SR_READS?" due":""}" data-sr="1" title="Daily sight reading"><span class="ico" aria-hidden="true">◉</span><span>Sight reading</span><span class="count">${n<SR_READS?`${n}/${SR_READS} today`:"✓ today"}</span></button>`; })()
     +`<button class="navitem" data-stats="1" title="Practice time by day, week and month"><span class="ico" aria-hidden="true">▤</span><span>Practice stats</span><span class="count">${wkS?fmtDur(wkS)+" this wk":""}</span></button>`;
   renderRotNav();
-  const colLast=c=>{ let t=0; for(const id of c.pieceIds){ const p=S.pieces.find(p=>p.id===id); if(p&&p.lastPlayed>t) t=p.lastPlayed; } return t; };
+  const colLast=c=>{ let t=0; for(const id of c.pieceIds){ const p=pieceById(id); if(p&&p.lastPlayed>t) t=p.lastPlayed; } return t; };
   // most recently practised collection first; ones you haven't touched yet follow, newest first
   $("#colList").innerHTML=[...S.collections].sort((a,b)=>(colLast(b)-colLast(a))||((b.created||0)-(a.created||0))).map(c=>{ const pr=colProgress(c), pct=Math.round(pr.pct*100); return `<button class="navitem colbar${pr.n&&pr.done===pr.n?" full":""}" data-list="${c.id}" aria-current="${v.list===c.id}" style="--hue:${hueOf(c.id)};--pct:${pct}%" title="${esc(c.name)}: ${pct}% learned · ${pr.done} of ${pr.n} done"><span class="fill" aria-hidden="true"></span><span class="sw"></span><span class="nm">${esc(c.name)}</span>${c.rot?'<span class="rotmark" title="In Rotation">⟳</span>':""}<span class="count">${pr.n&&pr.done===pr.n?"✓ ":""}${pr.n}</span></button>`; }).join("")||`<div class="note" style="padding:0 10px">Group pieces into collections like “Warm-ups” or “Bebop Hanon”.</div>`;
   const home= v.list==="home"&&!v.q&&!v.tag;
   if(home){ S.selecting=false; S.sel.clear(); }
-  const {arr,col}=listPieces();
+  const {arr,col}=home?{arr:[],col:null}:listPieces();
   const name= v.list==="home"?(v.q||v.tag?"Search":"Home"):v.list==="unsorted"?"Not in a collection":v.list==="all"?"All pieces":v.list==="recent"?"Recently played":v.list==="nogold"?"Not gold yet":(col?col.name:"Collection");
   $("#listTitle").textContent=name;
   $("#listSub").textContent= home?`${S.collections.length} collection${S.collections.length===1?"":"s"} · ${S.pieces.length} piece${S.pieces.length===1?"":"s"}`:`${arr.length} piece${arr.length===1?"":"s"}${v.tag?` tagged “${v.tag}”`:""}`;
@@ -1633,7 +1695,8 @@ function renderLibrary(){
   const units= col&&v.sort==="manual"&&!v.q&&!v.tag&&arr.some(p=>p.unit); // a course: keep its order, show unit headings
   if(!S.selecting&&!units){ const d=arr.filter(pieceDone); if(d.length&&d.length<arr.length){ const ds=new Set(d); arr.splice(0,arr.length,...arr.filter(p=>!ds.has(p)),...d); } }
   const unitTally={}; if(units) for(const p of arr){ const u=p.unit||""; const t=unitTally[u]||(unitTally[u]={n:0,d:0}); t.n++; if(pieceDone(p)) t.d++; }
-  $("#pieceList").innerHTML= arr.length? arr.map((p,i)=>{
+  const colsBy=new Map(); if(!col) for(const c of S.collections) for(const id of c.pieceIds){ const l=colsBy.get(id); l?l.push(c):colsBy.set(id,[c]); }
+  const cardHTML=(p,i)=>{
       const uh= units&&p.unit&&(i===0||arr[i-1].unit!==p.unit) ? `<h3 class="unithead">${esc(p.unit)}<span class="num">${unitTally[p.unit].d}/${unitTally[p.unit].n} done</span></h3>` : "";
       const b=bestRun(p), any=bestRun(p,{fullOnly:false});
       let stars=b?starsFor(b.score):0, shown=b||any;
@@ -1641,7 +1704,7 @@ function renderLibrary(){
       if(!isSong(p)){ const info=sectionCount(p); // exercises: progress is medals earned in Learn
         if(info&&info.total){ const e=p.learn?Object.entries(p.learn.cells||{}).filter(([k,c])=>c.earned&&info.keys.has(k)).length:0; const pct=Math.round(100*e/info.total);
           shown=e?{score:pct}:null; stars=e===info.total?3:0; best=e?`${pct}% of medals earned`:"No medals yet"; } }
-      const cols=S.collections.filter(c=>c.pieceIds.includes(p.id));
+      const cols=colsBy.get(p.id)||[];
       const ring= S.selecting ? `<div class="badge"><span class="pick" aria-hidden="true">✓</span></div>` : manual
         ? `<div class="reorder"><button type="button" data-move="-1" aria-label="Move up" ${i===0?"disabled":""}>▲</button><button type="button" data-move="1" aria-label="Move down" ${i===arr.length-1?"disabled":""}>▼</button></div>`
         : pieceDone(p) ? `<div class="badge donemedal" title="Completed">${medalSVG("Gold",true,40)}<span>Done</span></div>`
@@ -1665,11 +1728,20 @@ function renderLibrary(){
           ${isSong(p)?'<button class="btn small primary" type="button" data-open="play">Play</button>':""}
           <span class="grow"></span>
           <button class="btn small" type="button" data-edit aria-label="Edit ${esc(p.title)}">Edit</button>
-        </div></article>`; }).join("")
-    : `<div class="empty">${S.pieces.length?"Nothing matches. Clear the search or tag filter.":"Import MusicXML files to start your library."}${col&&!v.q&&!v.tag?"<br>Add pieces to this collection from their Edit button, or import while this collection is open.":""}</div>`;
+        </div></article>`; };
+  More.show(arr,cardHTML,[v.list,v.tag,v.q,v.sort].join("|"));
+  if(!arr.length) $("#pieceList").innerHTML=`<div class="empty">${S.pieces.length?"Nothing matches. Clear the search or tag filter.":"Import MusicXML files to start your library."}${col&&!v.q&&!v.tag?"<br>Add pieces to this collection from their Edit button, or import while this collection is open.":""}</div>`;
 }
+/* a long list is built a screenful or two at a time as you scroll */
+const More={ key:null, n:0, arr:[], card:null, STEP:60,
+  html(a,b){ let h=""; for(let i=a;i<b;i++) h+=this.card(this.arr[i],i); return h; },
+  show(arr,card,key){ const keep=key===this.key?this.n:0; this.key=key; this.arr=arr; this.card=card; this.n=Math.min(arr.length,Math.max(this.STEP,keep)); $("#pieceList").innerHTML=this.html(0,this.n); },
+  grow(){ if($("#viewLibrary").hidden||!this.card||this.n>=this.arr.length||!$("#pieceList").classList.contains("list")) return;
+    const m=$(".main"), room=()=>Math.min(m.scrollHeight-m.scrollTop-m.clientHeight, $("#pieceList").getBoundingClientRect().bottom-innerHeight);
+    if(room()>1200) return; const to=Math.min(this.arr.length,this.n+this.STEP); $("#pieceList").insertAdjacentHTML("beforeend",this.html(this.n,to)); this.n=to; } };
+document.addEventListener("scroll",()=>More.grow(),{capture:true,passive:true});
 function colStats(ids){
-  const ps=ids.map(id=>S.pieces.find(p=>p.id===id)).filter(p=>p&&p.xml);
+  const ps=ids.map(id=>pieceById(id)).filter(p=>p&&p.hasXml);
   let gold=0, earned=0, total=0;
   for(const p of ps){ const b=bestRun(p); if(b&&starsFor(b.score)===3) gold++;
     const info=sectionCount(p); if(info===null){ fillSectionCounts(); continue; }
@@ -1683,7 +1755,7 @@ function homeTiles(){
       <span class="ts"><span><span class="num">${st.n}</span> piece${st.n===1?"":"s"}</span>${st.gold?`<span>★ <span class="num">${st.gold}</span> gold</span>`:""}${st.total?`<span><span class="num">${st.earned}/${st.total}</span> medals</span>`:""}</span>
       <span class="bar" title="${pct}% done"><i style="--p:${pct}%"></i></span></button>`; };
   const cols=S.collections.slice().sort((a,b)=>(a.order??a.created)-(b.order??b.created));
-  const unsorted=S.pieces.filter(p=>p.xml&&!S.collections.some(c=>c.pieceIds.includes(p.id))).map(p=>p.id);
+  const inCol=sortedIds(), unsorted=S.pieces.filter(p=>p.hasXml&&!inCol.has(p.id)).map(p=>p.id);
   let h=cols.map(c=>tile(c.id,c.name,c.pieceIds,hueOf(c.id))).join("");
   if(unsorted.length) h+=tile("unsorted","Not in a collection",unsorted,null,"quiet");
   h+=tile("all","All pieces",S.pieces.map(p=>p.id),null,"quiet");
@@ -1709,7 +1781,7 @@ function renderBulk(arr,col){
 function setSelecting(on){ S.selecting=on; if(!on) S.sel.clear(); renderLibrary(); }
 async function deletePieces(ps){
   const ids=new Set(ps.map(p=>p.id));
-  for(const p of ps){ await DB.del("pieces",p.id); if(!p.sample) await addTombstone("piece",p.id); }
+  await DB.delMany("pieces",[...ids]); await addTombstones(ps.filter(p=>!p.sample).map(p=>({kind:"piece",id:p.id})));
   S.pieces=S.pieces.filter(p=>!ids.has(p.id));
   for(const c of S.collections) if(c.pieceIds.some(id=>ids.has(id))){ c.pieceIds=c.pieceIds.filter(id=>!ids.has(id)); await saveCol(c); }
 }
@@ -1752,12 +1824,12 @@ function chooseNewCollection(){
 $("#pieceList").addEventListener("keydown",e=>{ if(!S.selecting||(e.key!==" "&&e.key!=="Enter")) return; const card=e.target.closest(".piece"); if(!card) return; e.preventDefault(); card.click(); });
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&S.selecting&&$("#scrim").hidden&&!$("#viewLibrary").hidden) setSelecting(false); });
 $("#tagChips").onclick=e=>{ const b=e.target.closest("[data-tag]"); if(!b) return; S.view.tag=S.view.tag===b.dataset.tag?null:b.dataset.tag; renderLibrary(); };
-$("#search").oninput=e=>{ S.view.q=e.target.value.trim(); renderLibrary(); };
+let searchT; $("#search").oninput=e=>{ S.view.q=e.target.value.trim(); clearTimeout(searchT); searchT=setTimeout(renderLibrary,140); };
 $("#sort").onchange=e=>{ S.view.sort=e.target.value; renderLibrary(); };
 $("#newColForm").onsubmit=async e=>{ e.preventDefault(); const name=$("#newColName").value.trim(); if(!name) return; const c={id:uid(),name,pieceIds:[],created:Date.now()}; S.collections.push(c); await saveCol(c); $("#newColName").value=""; goList(c.id); };
 $("#pieceList").onclick=async e=>{
   const tl=e.target.closest(".tile"); if(tl){ if(tl.hasAttribute("data-newcol")) chooseNewCollection(); else goList(tl.dataset.list); return; }
-  const card=e.target.closest(".piece"); if(!card) return; const p=S.pieces.find(x=>x.id===card.dataset.id);
+  const card=e.target.closest(".piece"); if(!card) return; const p=pieceById(card.dataset.id);
   if(S.selecting){ S.sel.has(p.id)?S.sel.delete(p.id):S.sel.add(p.id); renderLibrary(); return; }
   const mv=e.target.closest("[data-move]");
   if(mv){ const col=S.collections.find(c=>c.id===S.view.list); const i=col.pieceIds.indexOf(p.id), j=i+parseInt(mv.dataset.move); if(j<0||j>=col.pieceIds.length) return; [col.pieceIds[i],col.pieceIds[j]]=[col.pieceIds[j],col.pieceIds[i]]; await saveCol(col); renderLibrary(); return; }
@@ -1798,10 +1870,10 @@ async function importBook(d){
   if(!d||d.app!=="practice-room-book"||!Array.isArray(d.pieces)) throw new Error("not a Practice Room book file");
   const name=d.collection||d.title||"Imported book";
   let c=S.collections.find(x=>x.name===name); if(!c){ c={id:uid(),name,pieceIds:[],created:Date.now()}; S.collections.push(c); }
-  let count=0; const order=[];
+  let count=0; const order=[], done=[], infos=[], byTitle=new Map(); for(const id of c.pieceIds){ const p=pieceById(id); if(p&&!byTitle.has(p.title)) byTitle.set(p.title,p); }
   for(const it of d.pieces){
     const sc=parseScore(it.xml); if(!sc.notes.length) continue;
-    const old=c.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).find(p=>p&&p.title===it.title); // re-importing a book updates it in place
+    const old=byTitle.get(it.title); // re-importing a book updates it in place
     const p=old||{id:uid(),added:Date.now()+count,attempts:[],lastPlayed:null,plays:0,settings:{}};
     Object.assign(p,{title:it.title||sc.title||"Untitled",fileName:(it.title||"piece")+".musicxml",xml:it.xml,xmlRev:uid(),tags:[...new Set([...(p.tags||[]),...(d.tags||[]),...(it.tags||[])])]});
     if(it.kind) p.kind=it.kind==="song"?"song":"exercise";
@@ -1811,19 +1883,21 @@ async function importBook(d){
     if(Array.isArray(it.improv)) p.improv=normRanges(it.improv.filter(r=>Array.isArray(r)&&r.length===2).map(r=>[+r[0],+r[1]]));
     p.settings={...(p.settings||{})}; if(it.bpm) p.settings.bpm=it.bpm; if(it.swing!=null) p.settings.swing=!!it.swing;
     if(it.midi&&it.midi.b64){ p.midi=it.midi; p.midiRev=uid(); p.settings.useMidi=true; }
-    if(!old){ S.pieces.push(p); c.pieceIds.push(p.id); }
-    order.push(p.id); await savePiece(p); count++;
+    if(!old){ S.pieces.push(p); c.pieceIds.push(p.id); if(!byTitle.has(p.title)) byTitle.set(p.title,p); }
+    infos.push(countSections(p,null,sc)); order.push(p.id); p.updated=Date.now(); done.push(p); count++;
+    if(count%20===0){ if(count%60===0) toast(`Importing ${name}: ${count} of ${d.pieces.length}`); await DB.putMany("pieces",done.splice(0)); }
   }
+  await DB.putMany("pieces",done); Scores.saveInfo(infos); Cloud.soon();
   // re-importing an updated book: its pieces follow the book's order (new ones slot into place), anything else stays after them
   const inBook=new Set(order); c.pieceIds=[...order,...c.pieceIds.filter(id=>!inBook.has(id))];
   await saveCol(c); return {count,col:c};
 }
-$("#routineBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.list); const ids=listPieces().arr.map(p=>p.id); if(!ids.length) return; S.routine={col,ids}; openPiece(S.pieces.find(p=>p.id===ids[0]),"practice"); };
+$("#routineBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.list); const ids=listPieces().arr.map(p=>p.id); if(!ids.length) return; S.routine={col,ids}; openPiece(pieceById(ids[0]),"practice"); };
 $("#renameColBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.list);
   sheet(`<h2>Rename collection</h2><label class="field">Name<input type="text" id="rnName" value="${esc(col.name)}"></label><div class="row end"><button class="btn" data-close>Cancel</button><button class="btn primary" id="rnOk">Save</button></div>`);
   $("#rnOk").onclick=async()=>{ const n=$("#rnName").value.trim(); if(n){ col.name=n; await saveCol(col); } closeSheet(); renderLibrary(); }; };
 $("#deleteColBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.list);
-  const mine=col.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).filter(Boolean);
+  const mine=col.pieceIds.map(id=>pieceById(id)).filter(Boolean);
   const shared=mine.filter(p=>S.collections.some(c=>c!==col&&c.pieceIds.includes(p.id)));
   const own=mine.filter(p=>!shared.includes(p));
   sheet(`<h2>Delete “${esc(col.name)}”?</h2><p>The collection is removed. Its pieces stay in your library unless you tick the box.</p>
@@ -1833,7 +1907,7 @@ $("#deleteColBtn").onclick=()=>{ const col=S.collections.find(c=>c.id===S.view.l
   $("#dcOk").onclick=async()=>{ const also=cb&&cb.checked; S.collections=S.collections.filter(c=>c!==col); await DB.del("collections",col.id); await addTombstone("collection",col.id);
     if(also&&own.length) await deletePieces(own);
     closeSheet(); toast(also&&own.length?`Deleted ${col.name} and ${own.length} piece${own.length===1?"":"s"}`:`Deleted ${col.name}`); goList("home"); }; };
-$("#deleteUnsortedBtn").onclick=()=>{ const loose=S.pieces.filter(p=>!S.collections.some(c=>c.pieceIds.includes(p.id)));
+$("#deleteUnsortedBtn").onclick=()=>{ const inCol=sortedIds(), loose=S.pieces.filter(p=>!inCol.has(p.id));
   if(!loose.length) return;
   sheet(`<h2>Delete ${loose.length} piece${loose.length===1?"":"s"} not in a collection?</h2><p>This removes every piece that isn't in any collection, with its score history and medals, on every synced device. Pieces in collections aren't touched.</p><div class="row end"><button class="btn" data-close>Cancel</button><button class="btn danger" id="duOk">Delete ${loose.length}</button></div>`);
   $("#duOk").onclick=async()=>{ await deletePieces(loose); closeSheet(); toast(`Deleted ${loose.length} piece${loose.length===1?"":"s"}`); goList("home"); }; };
@@ -2134,7 +2208,8 @@ function closeSheet(){ $("#scrim").hidden=true; $("#sheet").innerHTML=""; }
 $("#scrim").addEventListener("click",e=>{ if(e.target.id==="scrim"||e.target.closest("[data-close]")) closeSheet(); });
 document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!$("#scrim").hidden) closeSheet(); });
 
-function editPiece(p){
+async function editPiece(p){
+  let score={slashBars:[],measures:[],notes:[]}; try{ score=parseScore(await Scores.get(p)); }catch(e){ console.warn(e); }
   const hist=(p.attempts||[]).slice(-12).reverse();
   sheet(`<h2>Edit piece</h2>
     <label class="field">Title<input type="text" id="edTitle" value="${esc(p.title)}"></label>
@@ -2144,11 +2219,11 @@ function editPiece(p){
     <label class="field">Tags (comma separated)<input type="text" id="edTags" value="${esc((p.tags||[]).join(", "))}" placeholder="e.g. bebop, left hand, 12 keys"></label>
     <div class="field"><span>Collections</span><div class="checks">${S.collections.length?S.collections.map(c=>`<label><input type="checkbox" value="${c.id}" ${c.pieceIds.includes(p.id)?"checked":""}> ${esc(c.name)}</label>`).join(""):'<span class="note" style="padding:8px">No collections yet. Add one in the sidebar.</span>'}</div></div>
     <label class="field">Improv bars<input type="text" id="edImprov" value="${esc(fmtRanges(p.improv))}" placeholder="e.g. 17–24, 41–48" inputmode="text">
-      <span class="note" style="font-size:12px">Only the left hand is scored in these bars, so the right hand can improvise.${(()=>{ try{ const sl=parseScore(p.xml).slashBars; return sl.length?` Bars with slash notation are improv automatically (${fmtRanges(normRanges(sl.map(i=>[i+1,i+1])))}).`:""; }catch(e){ return ""; } })()}</span></label>
+      <span class="note" style="font-size:12px">Only the left hand is scored in these bars, so the right hand can improvise.${(()=>{ try{ const sl=score.slashBars; return sl.length?` Bars with slash notation are improv automatically (${fmtRanges(normRanges(sl.map(i=>[i+1,i+1])))}).`:""; }catch(e){ return ""; } })()}</span></label>
     <label class="field">Comp bars<input type="text" id="edComp" value="${esc(fmtRanges(p.comp))}" placeholder="e.g. 1–16" inputmode="text">
       <span class="note" style="font-size:12px">The left hand comps from the chord symbols here: its written notes are only a suggestion. Notes below the melody are checked against the chord, and each chord needs at least one chord tone.</span></label>
     <div class="row"><button class="toggle" type="button" id="edSwing" aria-pressed="${!!(p.settings&&p.settings.swing)}">Swing 8ths by default</button>
-      <label class="field" style="grid-auto-flow:column;align-items:center">Written tempo ♩ =<input type="number" id="edBpm" min="20" max="320" value="${Math.round(p.settings&&p.settings.bpm||baseTempo(parseScore(p.xml)))}"></label></div>
+      <label class="field" style="grid-auto-flow:column;align-items:center">Written tempo ♩ =<input type="number" id="edBpm" min="20" max="320" value="${Math.round(p.settings&&p.settings.bpm||(()=>{ try{ return baseTempo(score)||90; }catch(e){ return 90; } })())}"></label></div>
     <div class="field"><span>Playback MIDI</span><div id="edMidiBox"></div><input type="file" id="edMidiIn" accept=".mid,.midi,audio/midi,audio/x-midi" hidden></div>
     ${hist.length?`<div class="field"><span>Recent runs</span><div style="overflow-x:auto"><table class="hist num"><tr><th>When</th><th>Mode</th><th>Hands</th><th>Tempo</th><th>Bars</th><th>Score</th></tr>${hist.map(a=>`<tr><td>${new Date(a.date).toLocaleDateString(undefined,{day:"numeric",month:"short"})} ${new Date(a.date).toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"})}</td><td>${a.mode==="play"?"Play":"Practice"}</td><td>${{B:"Both",R:"Right",L:"Left"}[a.hands]}</td><td>${a.tempoPct}%</td><td>${a.full?"All":a.from+"–"+a.to}</td><td>${a.score}%</td></tr>`).join("")}</table></div></div>`:""}
     <div class="row"><button class="btn danger" id="edDel" type="button">Delete piece</button><div class="spacer"></div><button class="btn" data-close type="button">Cancel</button><button class="btn primary" id="edSave" type="button">Save</button></div>`);
@@ -2156,7 +2231,7 @@ function editPiece(p){
   $("#edSwing").onclick=e=>e.currentTarget.setAttribute("aria-pressed",e.currentTarget.getAttribute("aria-pressed")!=="true");
   const midiBox=()=>{ const box=$("#edMidiBox"); if(!box) return;
     if(!p.midi){ box.innerHTML=`<div class="note">Attach a MIDI file of this piece and the app plays it for “Hear my part” and “Hear other hand”, with its own feel, dynamics and pedalling, instead of reading the notes off the score.</div><div class="row"><label class="btn small" for="edMidiIn">Attach MIDI file</label></div>`; return; }
-    let info=""; try{ const a=alignMidi(parseMidiFile(b64ToBuf(p.midi.b64)),parseScore(p.xml)); const pct=Math.round(a.match*100);
+    let info=""; try{ const a=alignMidi(parseMidiFile(b64ToBuf(p.midi.b64)),score); const pct=Math.round(a.match*100);
       info=`${a.notes.length} notes · ${pct}% line up with the score${pct<60?". Playback may drift: export the MIDI from this same score.":""}`; }catch(e){ info=e.message; }
     box.innerHTML=`<div class="note"><b style="color:var(--ink)">${esc(p.midi.name)}</b> · ${esc(info)}</div>
       <div class="row"><button class="toggle" type="button" id="edUseMidi" aria-pressed="${p.settings.useMidi!==false}">Use for playback</button><label class="btn small" for="edMidiIn">Replace</label><button class="btn small danger" type="button" id="edMidiDel">Remove</button></div>`;
@@ -2185,7 +2260,9 @@ function isSong(p){ return !!p&&p.kind==="song"; }
 async function openPiece(p,mode){
   stopRun();
   if(mode==="play"&&!isSong(p)) mode="learn";
-  S.cur=p; let sc; try{ sc=parseScore(p.xml); }catch(e){ toast(e.message); return; }
+  const ask=S.opening={}; let xml=null; try{ xml=await Scores.get(p); }catch(e){ console.warn(e); } if(S.opening!==ask) return; // tapped something else meanwhile
+  if(!xml){ toast(Cloud.on?"This score isn't on this device yet. It will be fetched at the next sync.":"This score couldn't be read. Import the book again to restore it; your progress is kept."); return; }
+  stopRun(); S.cur=p; let sc; try{ sc=parseScore(xml); }catch(e){ toast(e.message); return; }
   S.score=sc; p.settings=p.settings||{}; S.midi=pieceMidi(p,sc);
   S.mode=mode||"practice"; S.hands=p.settings.hands||"B"; if(S.hands!=="B"&&!sc.hands.includes(S.hands)) S.hands="B";
   S.learnDelta=0; S.tempoPct=p.settings.tempoPct||100; S.swing=!!p.settings.swing; S.band=!!p.settings.band; if(S.band) Band.load(); S.from=1; S.to=sc.measures.length;
@@ -2193,12 +2270,12 @@ async function openPiece(p,mode){
   $("#sheetHead").innerHTML=(p.unit?`<span class="unit">${esc(p.unit)}</span>`:"")+`<h1>${esc(p.title)}</h1>`+(p.blurb?`<p>${esc(p.blurb)}</p>`:""); // the score's own heading, with the exercise notes printed under it
   const ri=S.routine?S.routine.ids.indexOf(p.id):-1; $("#nextBtn").hidden=!(S.routine&&ri>-1&&ri<S.routine.ids.length-1);
   if(S.routine&&ri>-1) $("#nextBtn").innerHTML=`Next<span class="wide-only"> in ${esc(S.routine.col.name)}</span> (${ri+2}/${S.routine.ids.length}) ›`;
-  $("#prevBtn").hidden=!(S.routine&&ri>0); if(S.routine&&ri>0){ $("#prevBtn").textContent=`‹ Previous (${ri}/${S.routine.ids.length})`; $("#prevBtn").title=`Back to ${(S.pieces.find(x=>x.id===S.routine.ids[ri-1])||{}).title||"the previous piece"}`; }
+  $("#prevBtn").hidden=!(S.routine&&ri>0); if(S.routine&&ri>0){ $("#prevBtn").textContent=`‹ Previous (${ri}/${S.routine.ids.length})`; $("#prevBtn").title=`Back to ${(pieceById(S.routine.ids[ri-1])||{}).title||"the previous piece"}`; }
   S.loop=!!p.settings.loop; const rg=p.settings.range; if(rg&&rg[0]>=1&&rg[1]<=sc.measures.length&&rg[0]<=rg[1]){ S.from=rg[0]; S.to=rg[1]; }
   $("#barFrom").max=$("#barTo").max=sc.measures.length; $("#barFrom").value=S.from; $("#barTo").value=S.to; fillSecSel();
   if(S.mode==="learn") setupLearn(); renderLearn();
   showView("player"); syncControls(); idleStrip();
-  await View.load(unrolled(p.xml).xml,sc);
+  await View.load(unrolled(xml).xml,sc);
   if(View.ok&&S.from>1) View.goQ(sc.measures[S.from-1].q);
   applyDim();
 }
@@ -2265,8 +2342,8 @@ $("#tgLoop").onclick=()=>{ S.loop=!S.loop; const p=S.cur; p.settings={...p.setti
 $("#zoomIn").onclick=()=>{ View.zoom=clamp(+(View.zoom+.1).toFixed(2),.5,2); View.rerender(); };
 $("#zoomOut").onclick=()=>{ View.zoom=clamp(+(View.zoom-.1).toFixed(2),.5,2); View.rerender(); };
 $("#backBtn").onclick=()=>{ stopRun(); setFocus(false); showView("library"); renderLibrary(); };
-$("#prevBtn").onclick=()=>{ const i=S.routine.ids.indexOf(S.cur.id); const p=i>0&&S.pieces.find(x=>x.id===S.routine.ids[i-1]); if(p) openPiece(p,S.mode); };
-$("#nextBtn").onclick=()=>{ const i=S.routine.ids.indexOf(S.cur.id); const p=S.pieces.find(x=>x.id===S.routine.ids[i+1]); if(p) openPiece(p,S.mode); };
+$("#prevBtn").onclick=()=>{ const i=S.routine.ids.indexOf(S.cur.id); const p=i>0&&pieceById(S.routine.ids[i-1]); if(p) openPiece(p,S.mode); };
+$("#nextBtn").onclick=()=>{ const i=S.routine.ids.indexOf(S.cur.id); const p=pieceById(S.routine.ids[i+1]); if(p) openPiece(p,S.mode); };
 $("#startBtn").onclick=()=>{ if(S.running) { stopRun(); return; } S.mode==="play"?startPlay():S.mode==="learn"?startLearnRun():startPractice(); };
 $("#learnBar").addEventListener("click",learnClick);
 $("#tgMine").onclick=()=>{ S.mine=!S.mine; syncControls(); };
@@ -2812,8 +2889,7 @@ function progressSummary(){
   const now=Date.now(), DAY=864e5, E=practiceEntries(), sum=(a,b)=>E.filter(e=>e.d>=a&&e.d<b).reduce((t,e)=>t+e.s,0);
   const mins=s=>Math.round(s/60), iso=t=>t?new Date(t).toISOString().slice(0,10):null;
   const colsOf=p=>S.collections.filter(c=>c.pieceIds.includes(p.id)).map(c=>c.name);
-  const secOf=p=>{ let info=sectionCount(p); if(info===null&&p.xml){ try{ const sc=parseScore(p.xml), plan=makeLearnPlan(sc,S.settings.learnBars||4,p.sections), cells=planCells(plan);
-      info={sections:plan.units.reduce((n,u)=>n+u.sections.length,0),total:cells.length,keys:new Set(cells.map(c=>c.key)),keyText:keyLabel(sc),units:plan.multi?plan.units.length:0}; secCache.set(secKey(p),info); }catch(e){ info=null; } } return info; };
+  const secOf=p=>sectionCount(p);
   const timeBy=new Map(); for(const e of E){ if(!e.p||!e.p.id) continue; const t=timeBy.get(e.p.id)||{s:0,s30:0,n:0,first:Infinity,last:0}; t.s+=e.s; if(e.d>=now-30*DAY) t.s30+=e.s; t.n++; t.first=Math.min(t.first,e.d); t.last=Math.max(t.last,e.d); timeBy.set(e.p.id,t); }
   const pieceOut=p=>{ const t=timeBy.get(p.id)||{s:0,s30:0,n:0,first:null,last:0}, A=(p.attempts||[]).filter(a=>!a.guided), info=secOf(p), bpm=(p.settings&&p.settings.bpm)||p.bpm||null;
     const cells=Object.entries((p.learn&&p.learn.cells)||{}).filter(([k])=>!info||info.keys.has(k));
@@ -2834,7 +2910,7 @@ function progressSummary(){
   const active=S.pieces.filter(p=>!p.transient&&((p.attempts||[]).length||(p.sessions||[]).length||(p.learn&&Object.keys(p.learn.cells||{}).length)));
   const days={}; for(let i=59;i>=0;i--){ const a=dayStart(now)-i*DAY, m=mins(sum(a,a+DAY)); if(m) days[iso(a)]=m; }
   const weeks={}; for(let i=25;i>=0;i--){ const a=weekStart(now)-i*7*DAY; weeks[iso(a)]=mins(sum(a,a+7*DAY)); }
-  const collections=S.collections.map(c=>{ const ps=c.pieceIds.map(id=>S.pieces.find(p=>p.id===id)).filter(Boolean), pr=colProgress(c);
+  const collections=S.collections.map(c=>{ const ps=c.pieceIds.map(id=>pieceById(id)).filter(Boolean), pr=colProgress(c);
     const units=[]; for(const p of ps){ const u=p.unit||"—"; let x=units.find(z=>z.unit===u); if(!x){ x={unit:u,pieces:0,done:0,started:0,progressPct:0}; units.push(x); }
       x.pieces++; if(pieceDone(p)) x.done++; if(timeBy.has(p.id)||(p.attempts||[]).length) x.started++; x.progressPct+=pieceProgress(p); }
     units.forEach(x=>x.progressPct=Math.round(x.progressPct/x.pieces*100));
@@ -2852,21 +2928,24 @@ function progressSummary(){
     pieces:active.map(pieceOut).sort((a,b)=>(b.lastPlayed||"").localeCompare(a.lastPlayed||""))};
 }
 async function exportProgress(){
+  for(const p of S.pieces) if(!p.transient&&p.hasXml&&sectionCount(p)===null&&((p.attempts||[]).length||p.learn)){ try{ countSections(p,await Scores.get(p)); }catch(e){ console.warn(e); } }
   let data; try{ data=JSON.stringify(progressSummary(),null,1); }catch(e){ console.warn(e); toast("Couldn't build the progress file"); return; }
   const name=`practice-room-progress-${new Date().toISOString().slice(0,10)}.json`; const file=new File([data],name,{type:"application/json"});
   try{ if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:"Practice Room progress"}); return; } }catch(e){ if(e.name==="AbortError") return; }
   const a=document.createElement("a"); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },1000);
 }
 async function exportBackup(){
-  const data=JSON.stringify({app:"practice-room",version:1,exported:new Date().toISOString(),settings:S.settings,collections:S.collections,pieces:S.pieces});
-  const name=`practice-room-backup-${new Date().toISOString().slice(0,10)}.json`; const file=new File([data],name,{type:"application/json"});
+  toast("Preparing the backup…"); const head=JSON.stringify({app:"practice-room",version:1,exported:new Date().toISOString(),settings:S.settings,collections:S.collections}), parts=[head.slice(0,-1)+',"pieces":['];
+  let first=true, missing=0; for(let k=0;k<S.pieces.length;k+=20){ let t=""; for(const p of S.pieces.slice(k,k+20)){ const xml=await Scores.get(p).catch(()=>null); if(p.hasXml&&!xml) missing++; const {hasXml,...rest}=p; t+=(first?"":",")+JSON.stringify({...rest,xml}); first=false; } parts.push(new Blob([t])); }
+  parts.push("]}"); if(missing) toast(`${missing} score${missing===1?"":"s"} couldn't be read, so the backup isn't complete.`);
+  const name=`practice-room-backup-${new Date().toISOString().slice(0,10)}.json`; const file=new File(parts,name,{type:"application/json"});
   try{ if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:"Practice Room backup"}); return; } }catch(e){ if(e.name==="AbortError") return; }
   const a=document.createElement("a"); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },1000);
 }
 async function importBackup(e){
   const f=e.target.files[0]; e.target.value=""; if(!f) return;
   try{ const d=JSON.parse(await f.text()); if(d.app!=="practice-room") throw new Error("That isn't a Practice Room backup.");
-    for(const p of d.pieces||[]){ const i=S.pieces.findIndex(x=>x.id===p.id); if(i>=0) S.pieces[i]=p; else S.pieces.push(p); await savePiece(p); }
+    for(const p of d.pieces||[]){ const i=pieceIndex(p.id); if(!p.xml) p.hasXml=i>=0&&!!S.pieces[i].hasXml; if(i>=0) S.pieces[i]=p; else S.pieces.push(p); await savePiece(p); }
     for(const c of d.collections||[]){ const i=S.collections.findIndex(x=>x.id===c.id); if(i>=0) S.collections[i]=c; else S.collections.push(c); await saveCol(c); }
     if(d.settings){ S.settings={...S.settings,...d.settings}; await saveSettings(); }
     closeSheet(); renderLibrary(); toast(`Restored ${(d.pieces||[]).length} pieces and ${(d.collections||[]).length} collections.`);
@@ -2924,21 +3003,21 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
   },
   /* --- pull: everything changed on the server since our last look --- */
   async pull(){
-    const c=this.cfg; let changed=false; const needFiles=S.pieces.filter(p=>!p.sample&&(!p.xml||(p.midi&&!p.midi.b64)));
+    const c=this.cfg; let changed=false; const needFiles=S.pieces.filter(p=>!p.sample&&(!p.hasXml||(p.midi&&!p.midi.b64)));
     const q=c.cursor?`&modified_at=gt.${encodeURIComponent(c.cursor)}`:"";
     const rows=await this.req(`/rest/v1/items?select=kind,id,data,updated,deleted,modified_at&order=modified_at.asc${q}`);
     for(const row of rows||[]){
       if(!c.cursor||row.modified_at>c.cursor) c.cursor=row.modified_at;
       if(row.kind==="piece"){
-        const i=S.pieces.findIndex(p=>p.id===row.id), local=S.pieces[i];
+        const i=pieceIndex(row.id), local=S.pieces[i];
         if(row.deleted){ if(local&&(local.updated||0)<=row.updated){ S.pieces.splice(i,1); await DB.del("pieces",row.id); changed=true; } continue; }
         const d=row.data;
-        if(!local){ const p={...d,xml:null,_synced:row.updated}; if(p.midi) p.midi={name:p.midi.name,b64:null}; S.pieces.push(p); needFiles.push(p); changed=true; continue; }
+        if(!local){ const p={...d,hasXml:false,_synced:row.updated}; if(p.midi) p.midi={name:p.midi.name,b64:null}; S.pieces.push(p); needFiles.push(p); changed=true; continue; }
         const merged=mergeAttempts(local.attempts,d.attempts); const ml=mergeLearn(local.learn,d.learn);
         const attemptsGrew=merged.length>(local.attempts||[]).length||learnSig(ml)!==learnSig(local.learn);
         if(row.updated>(local.updated||0)){
-          const keepXml= local.xmlRev===d.xmlRev ? local.xml : null; const keepMidi= local.midiRev===d.midiRev&&local.midi ? local.midi.b64 : null;
-          const p={...d,attempts:merged,learn:ml,lastPlayed:Math.max(local.lastPlayed||0,d.lastPlayed||0)||null,plays:Math.max(local.plays||0,d.plays||0),xml:keepXml,
+          const keepXml= local.xmlRev===d.xmlRev && local.hasXml; const keepMidi= local.midiRev===d.midiRev&&local.midi ? local.midi.b64 : null;
+          const p={...d,attempts:merged,learn:ml,lastPlayed:Math.max(local.lastPlayed||0,d.lastPlayed||0)||null,plays:Math.max(local.plays||0,d.plays||0),hasXml:!!keepXml,...(keepXml&&local.xml?{xml:local.xml}:{}),
             midi:d.midi?{name:d.midi.name,b64:keepMidi}:undefined,updated:row.updated,_synced:row.updated,_xmlPushed:d.xmlRev,_midiPushed:d.midiRev};
           if(!p.midi) delete p.midi;
           if(merged.length>(d.attempts||[]).length||learnSig(ml)!==learnSig(d.learn)) p.updated=Date.now(); // we hold runs or medals the server hasn't seen yet
@@ -2956,12 +3035,12 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
     // fetch score / MIDI files for pieces that are new or changed on another device
     for(let k=0;k<needFiles.length;k+=15){
       const batch=needFiles.slice(k,k+15); const ids=[];
-      for(const p of batch){ if(!p.xml) ids.push(p.id+":xml"); if(p.midi&&!p.midi.b64) ids.push(p.id+":midi"); }
+      for(const p of batch){ if(!p.hasXml) ids.push(p.id+":xml"); if(p.midi&&!p.midi.b64) ids.push(p.id+":midi"); }
       if(ids.length) changed=true;
       const files=ids.length?await this.req(`/rest/v1/files?select=id,content&id=in.(${ids.map(x=>`"${x}"`).join(",")})`):[];
       const map=new Map((files||[]).map(f=>[f.id,f.content]));
       for(const p of batch){
-        if(!p.xml){ const v=map.get(p.id+":xml"); if(v!=null) p.xml=await unpackText(v); }
+        if(!p.hasXml){ const v=map.get(p.id+":xml"); if(v!=null) p.xml=await unpackText(v); }
         if(p.midi&&!p.midi.b64){ const v=map.get(p.id+":midi"); if(v!=null) p.midi.b64=await unpackText(v); else delete p.midi; }
         await DB.put("pieces",p); // a piece whose score hasn't arrived yet stays hidden and is fetched again next sync
       }
@@ -2971,16 +3050,16 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
   },
   /* --- push: local changes the server hasn't seen --- */
   async push(){
-    const c=this.cfg, uidUser=c.session.user_id, rows=[], files=[], after=[];
-    for(const p of S.pieces){ if(p.sample||!p.xml) continue;
+    const c=this.cfg, uidUser=c.session.user_id, rows=[], files=[], after=[], light=[], lost=new Set();
+    for(const p of S.pieces){ if(p.sample||!p.hasXml) continue;
       if(!p.updated) p.updated=p.added||Date.now();
       if(!p.xmlRev) p.xmlRev=uid();
       if(p.midi&&p.midi.b64&&!p.midiRev) p.midiRev=uid();
       if((p._synced||0)>=p.updated&&p._xmlPushed===p.xmlRev&&(!p.midi||p._midiPushed===p.midiRev)) continue;
       rows.push({user_id:uidUser,kind:"piece",id:p.id,data:pieceData(p),updated:p.updated,deleted:false});
-      if(p._xmlPushed!==p.xmlRev) files.push({user_id:uidUser,id:p.id+":xml",content:await packText(p.xml)});
-      if(p.midi&&p.midi.b64&&p._midiPushed!==p.midiRev) files.push({user_id:uidUser,id:p.id+":midi",content:p.midi.b64});
-      after.push(()=>{ p._synced=p.updated; p._xmlPushed=p.xmlRev; p._midiPushed=p.midi?p.midiRev:undefined; return DB.put("pieces",p); });
+      if(p._xmlPushed!==p.xmlRev) files.push(async()=>{ const x=await Scores.get(p); if(!x) lost.add(p.id); return x?{user_id:uidUser,id:p.id+":xml",content:await packText(x)}:null; });
+      if(p.midi&&p.midi.b64&&p._midiPushed!==p.midiRev) files.push(async()=>({user_id:uidUser,id:p.id+":midi",content:p.midi.b64}));
+      after.push(()=>{ if(lost.has(p.id)) return; p._synced=p.updated; p._xmlPushed=p.xmlRev; p._midiPushed=p.midi?p.midiRev:undefined; light.push(p); });
     }
     for(const col of S.collections){ if(col.sample) continue; if(!col.updated) col.updated=col.created||Date.now(); if((col._synced||0)>=col.updated) continue;
       const {_synced,...data}=col; rows.push({user_id:uidUser,kind:"collection",id:col.id,data,updated:col.updated,deleted:false});
@@ -2991,14 +3070,14 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
     const tomb=await getTombstones();
     for(const t of tomb) rows.push({user_id:uidUser,kind:t.kind,id:t.id,data:{},updated:t.updated,deleted:true});
     // files first, so another device never sees a piece whose score isn't there yet
-    for(let k=0;k<files.length;k+=5) await this.req("/rest/v1/files?on_conflict=user_id,id",{method:"POST",body:files.slice(k,k+5),headers:{Prefer:"resolution=merge-duplicates,return=minimal"}});
+    for(let k=0;k<files.length;k+=5){ const body=[]; for(const f of files.slice(k,k+5)){ const x=await f(); if(x) body.push(x); } if(body.length) await this.req("/rest/v1/files?on_conflict=user_id,id",{method:"POST",body,headers:{Prefer:"resolution=merge-duplicates,return=minimal"}}); }
     for(let k=0;k<rows.length;k+=50) await this.req("/rest/v1/items?on_conflict=user_id,kind,id",{method:"POST",body:rows.slice(k,k+50),headers:{Prefer:"resolution=merge-duplicates,return=minimal"}});
-    for(const f of after) await f();
+    for(const f of after) await f(); await DB.putMany("pieces",light);
     if(tomb.length) await DB.put("meta",{id:"tombstones",list:[]});
   }
 };
 function pickSession(d,prev={}){ return {access_token:d.access_token,refresh_token:d.refresh_token||prev.refresh_token,expires_at:d.expires_at||(d.expires_in?Math.floor(Date.now()/1000)+d.expires_in:null),user_id:(d.user&&d.user.id)||prev.user_id,email:(d.user&&d.user.email)||prev.email}; }
-function pieceData(p){ const {xml,_synced,_xmlPushed,_midiPushed,...rest}=p; if(rest.midi) rest.midi={name:rest.midi.name}; return rest; }
+function pieceData(p){ const {xml,hasXml,_synced,_xmlPushed,_midiPushed,...rest}=p; if(rest.midi) rest.midi={name:rest.midi.name}; return rest; }
 function mergeLearn(a,b){ // medals: keep the earliest award, best score and most tries from either device
   const out={cells:{}}; for(const src of [a,b]) for(const [k,c] of Object.entries((src&&src.cells)||{})){ const o=out.cells[k];
     out.cells[k]= o ? {best:Math.max(o.best||0,c.best||0),tries:Math.max(o.tries||0,c.tries||0),earned:(o.earned&&c.earned)?Math.min(o.earned,c.earned):(o.earned||c.earned||null)} : {...c}; }
@@ -3007,7 +3086,8 @@ function mergeLearn(a,b){ // medals: keep the earliest award, best score and mos
 const learnSig=l=>JSON.stringify(Object.entries((l&&l.cells)||{}).sort().map(([k,c])=>[k,c.best,c.tries,!!c.earned]));
 function mergeAttempts(a=[],b=[]){ const seen=new Map(); for(const x of [...(a||[]),...(b||[])]) seen.set(x.date+"|"+x.mode,x); return [...seen.values()].sort((x,y)=>x.date-y.date).slice(-300); }
 async function getTombstones(){ try{ const t=(await DB.all("meta")).find(x=>x.id==="tombstones"); return t?t.list:[]; }catch(e){ return []; } }
-async function addTombstone(kind,id){ const list=await getTombstones(); list.push({kind,id,updated:Date.now()}); await DB.put("meta",{id:"tombstones",list}); Cloud.soon(); }
+async function addTombstone(kind,id){ return addTombstones([{kind,id}]); }
+async function addTombstones(add){ if(!add.length) return; const list=await getTombstones(); for(const t of add) list.push({...t,updated:Date.now()}); await DB.put("meta",{id:"tombstones",list}); Cloud.soon(); }
 async function packText(txt){ // gzip + base64 keeps big MusicXML files small on the server
   if(typeof CompressionStream==="undefined") return "txt:"+txt;
   const buf=await new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer(); return "gz:"+bufToB64(buf); }
@@ -3054,14 +3134,18 @@ function readSetupCode(v){ try{ v=v.trim(); if(!v.startsWith("PR1.")) return nul
 
 /* ================= start-up ================= */
 (async function boot(){
-  await DB.open();
+  await DB.open(); await Scores.open();
   try{ const st=(await DB.all("meta")).find(x=>x.id==="settings"); if(st){ const {id,...rest}=st; S.settings={...S.settings,...rest}; } }catch(e){}
+  try{ await Scores.migrate((k,n)=>{ $("#listTitle").textContent="Speeding up your library…"; $("#listSub").textContent=`One-time tidy-up, ${k} of ${n} pieces. Please keep the app open.`; }); }catch(e){ console.warn("migrate",e); }
+  await Scores.loadInfo(); try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
   S.pieces=await DB.all("pieces"); S.collections=await DB.all("collections");
   if(!S.pieces.length&&!(await DB.all("meta")).some(x=>x.id==="seeded")){
     const p={id:uid(),title:"Five-finger warm-up",fileName:"sample.musicxml",xml:sampleXML(),added:Date.now(),tags:["warm-up"],attempts:[],lastPlayed:null,plays:0,settings:{},sample:true};
     const c={id:uid(),name:"Warm-ups",pieceIds:[p.id],created:Date.now(),sample:true};
     S.pieces.push(p); S.collections.push(c); await DB.put("pieces",p); await DB.put("collections",c); await DB.put("meta",{id:"seeded",at:Date.now()});
   }
+  for(const p of S.pieces) if(p.xml) p.hasXml=true;
+  if(Scores.ok) try{ const have=await Scores.keys(); for(const p of S.pieces) if(!p.xml) p.hasXml=p.hasXml!==false&&have.has(p.id); }catch(e){ console.warn(e); }
   Kbd.build(); MidiIn.listeners.add(e=>Kbd.set(e.midi,"down",e.on));
   MidiIn.listeners.add(e=>{ // piano-key shortcuts on a result card: C = again, D = next, E = close
     if(!e.on||$("#scrim").hidden) return; const sh=$("#sheet"); if(!sh.querySelector(".result")) return;
