@@ -2493,10 +2493,10 @@ function startPractice(){
     const newBest=best&&(score>best.score||(score===best.score&&att.secs<(best.secs||1e9)));
     recordAttempt(att); const r=S.running; if(r){ r.finished=true; } stopRun();
     if(S.loop&&!S.cur.sr){ toast(`${score}% · ${wrong} wrong · going round again`); View.clearColors(); loopAgain(startPractice); return; }
-    if(srFinish(score,"pace",`<div class="grid num"><div><b>${firstTry}</b><span>First try</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>`)){ View.clearColors(); return; }
+    if(srFinish(score,"pace",`<div class="grid num"><div><b>${firstTry}</b><span>Right first time</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>`)){ View.clearColors(); return; }
     const bestHtml=!best?`<div class="pbest first">First run of these bars</div>`:newBest?`<div class="pbest up">New best! <span>was ${best.score}%${best.secs?` · ${fmtSecs(best.secs)}`:""}</span></div>`:`<div class="pbest">Your best <b class="num">${best.score}%</b>${best.secs?` <span>· ${fmtSecs(best.secs)}</span>`:""}</div>`;
     sheet(`<div class="result"><h2>Practice complete</h2><div class="scorerow"><div class="score num">${score}%</div>${bestHtml}</div><p class="note">of steps played right first time</p>
-      <div class="grid num"><div><b>${steps.length}</b><span>Steps</span></div><div><b>${firstTry}</b><span>First try</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>
+      <div class="grid num"><div><b>${steps.length}</b><span>Steps</span></div><div><b>${firstTry}</b><span>Right first time</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>
       ${medalTimesHTML(att.secs)}
       <div class="row" style="justify-content:center"><button class="btn" data-close>Close</button><button class="btn primary" id="again">Practise again</button><button class="btn" id="toPlay">${isSong(S.cur)?"Try Play mode":"Go to Learn"}</button></div></div>`);
     $("#again").onclick=()=>{ closeSheet(); startPractice(); }; $("#toPlay").onclick=()=>{ closeSheet(); setMode(isSong(S.cur)?"play":"learn"); };
