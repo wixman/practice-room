@@ -388,7 +388,7 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
 .result .score{font:600 76px/1 var(--f-mono);letter-spacing:-.07em}
 .result .stars svg{width:46px;height:46px}
 .result .stars.big .on{filter:drop-shadow(0 0 10px var(--gold))}
-.result .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;width:100%}
+.result .grid{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;width:100%}
 .result .grid div{background:var(--surface-2);border-radius:14px;padding:12px 4px}
 .result .grid b{display:block;font:600 22px var(--f-mono);letter-spacing:-.04em}
 .result .grid span{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;font-weight:700}
@@ -2496,7 +2496,7 @@ function startPractice(){
     if(srFinish(score,"pace",`<div class="grid num"><div><b>${firstTry}</b><span>Right first time</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>`)){ View.clearColors(); return; }
     const bestHtml=!best?`<div class="pbest first">First run of these bars</div>`:newBest?`<div class="pbest up">New best! <span>was ${best.score}%${best.secs?` · ${fmtSecs(best.secs)}`:""}</span></div>`:`<div class="pbest">Your best <b class="num">${best.score}%</b>${best.secs?` <span>· ${fmtSecs(best.secs)}</span>`:""}</div>`;
     sheet(`<div class="result"><h2>Practice complete</h2><div class="scorerow"><div class="score num">${score}%</div>${bestHtml}</div><p class="note">of steps played right first time</p>
-      <div class="grid num"><div><b>${steps.length}</b><span>Steps</span></div><div><b>${firstTry}</b><span>Right first time</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>
+      <div class="grid num"><div><b>${prevs.length+1}</b><span>${prevs.length?"Attempts":"Attempt"}</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>
       ${medalTimesHTML(att.secs)}
       <div class="row" style="justify-content:center"><button class="btn" data-close>Close</button><button class="btn primary" id="again">Practise again</button><button class="btn" id="toPlay">${isSong(S.cur)?"Try Play mode":"Go to Learn"}</button></div></div>`);
     $("#again").onclick=()=>{ closeSheet(); startPractice(); }; $("#toPlay").onclick=()=>{ closeSheet(); setMode(isSong(S.cur)?"play":"learn"); };
