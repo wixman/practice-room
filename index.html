@@ -1561,9 +1561,10 @@ window.addEventListener("resize",()=>{ View.clearGhosts(); View.cache.clear(); V
 const S={ pieces:[], collections:[], settings:{latency:30,thresholds:[75,88,95],countIn:1,pianoVol:80,metroVol:70,metroSound:"wood",metroBeats:"all",graces:"score",learnBars:4,learnTempos:[50,75,100],learnTarget:100,showKbd:false,bandVol:75,bandParts:"both"},
   view:{list:"home",tag:null,q:"",sort:"title"}, sel:new Set(), selecting:false,
   cur:null, score:null, mode:"practice", hands:"B", tempoPct:100, metro:true, other:false, mine:false, swing:false, from:1, to:1, running:null, routine:null };
-async function saveSettings(){ S.settings.updated=Date.now(); await DB.put("meta",{id:"settings",...S.settings}); Cloud.soon(); }
-async function savePiece(p){ if(p&&p.transient) return; p.updated=Date.now(); await DB.put("pieces",p); Cloud.soon(); }
-async function saveCol(c){ c.updated=Date.now(); if(c.sample) delete c.sample; await DB.put("collections",c); Cloud.soon(); }
+async function saveSettings(){ S.settings.updated=stamp(S.settings.updated); await DB.put("meta",{id:"settings",...S.settings}); Cloud.soon(); }
+const stamp=prev=>Math.max(Date.now()+((typeof Cloud!=="undefined"&&Cloud.cfg&&Cloud.cfg.skew)||0),(prev||0)+1); // edit time by the server's clock when we know it; a device's own clock can be hours out
+async function savePiece(p){ if(p&&p.transient) return; p.updated=stamp(p.updated); await DB.put("pieces",p); Cloud.soon(); }
+async function saveCol(c){ c.updated=stamp(c.updated); if(c.sample) delete c.sample; await DB.put("collections",c); Cloud.soon(); }
 
 /* find a piece by id without walking the whole library */
 const pieceIx={ref:null,len:-1,map:new Map()};
@@ -1781,7 +1782,7 @@ function renderBulk(arr,col){
 function setSelecting(on){ S.selecting=on; if(!on) S.sel.clear(); renderLibrary(); }
 async function deletePieces(ps){
   const ids=new Set(ps.map(p=>p.id));
-  await DB.delMany("pieces",[...ids]); await addTombstones(ps.filter(p=>!p.sample).map(p=>({kind:"piece",id:p.id})));
+  await DB.delMany("pieces",[...ids]); await addTombstones(ps.filter(p=>!p.sample).map(p=>({kind:"piece",id:p.id,updated:p.updated})));
   S.pieces=S.pieces.filter(p=>!ids.has(p.id));
   for(const c of S.collections) if(c.pieceIds.some(id=>ids.has(id))){ c.pieceIds=c.pieceIds.filter(id=>!ids.has(id)); await saveCol(c); }
 }
@@ -1884,7 +1885,7 @@ async function importBook(d){
     p.settings={...(p.settings||{})}; if(it.bpm) p.settings.bpm=it.bpm; if(it.swing!=null) p.settings.swing=!!it.swing;
     if(it.midi&&it.midi.b64){ p.midi=it.midi; p.midiRev=uid(); p.settings.useMidi=true; }
     if(!old){ S.pieces.push(p); c.pieceIds.push(p.id); if(!byTitle.has(p.title)) byTitle.set(p.title,p); }
-    infos.push(countSections(p,null,sc)); order.push(p.id); p.updated=Date.now(); done.push(p); count++;
+    infos.push(countSections(p,null,sc)); order.push(p.id); p.updated=stamp(p.updated); done.push(p); count++;
     if(count%20===0){ if(count%60===0) toast(`Importing ${name}: ${count} of ${d.pieces.length}`); await DB.putMany("pieces",done.splice(0)); }
   }
   await DB.putMany("pieces",done); Scores.saveInfo(infos); Cloud.soon();
@@ -2963,20 +2964,29 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
   get on(){ return !!(this.cfg&&this.cfg.session&&this.cfg.url&&this.cfg.key); },
   setState(st,detail=""){ this.state=st; this.detail=detail; renderCloudPill(); const el=$("#acctStatus"); if(el) el.textContent=cloudStatusText(); },
   /* --- HTTP --- */
+  async fetch(url,opt){ // a request that never answers would block syncing for good
+    const ac=new AbortController(), t=setTimeout(()=>ac.abort(),60000); try{ return await fetch(url,{...opt,signal:ac.signal}); }catch(e){ if(e.name==="AbortError") throw new TypeError("The server took too long to answer."); throw e; } finally{ clearTimeout(t); } },
   async req(path,{method="GET",body,headers={},auth=true}={}){
     const c=this.cfg; if(auth&&c.session.expires_at&&c.session.expires_at*1000<Date.now()+60000) await this.refresh();
-    const go=()=>fetch(c.url+path,{method,headers:{apikey:c.key,"Content-Type":"application/json",...(auth?{Authorization:"Bearer "+c.session.access_token}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
-    let r=await go();
-    if(r.status===401&&auth){ await this.refresh(); r=await go(); }
+    const go=()=>this.fetch(c.url+path,{method,headers:{apikey:c.key,"Content-Type":"application/json",...(auth?{Authorization:"Bearer "+c.session.access_token}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});
+    let r, renewed=false; for(let k=0;;k++){
+      try{ r=await go(); }catch(e){ if(k>=2||navigator.onLine===false) throw e; await new Promise(z=>setTimeout(z,800*(k+1))); continue; }
+      if(r.status===401&&auth&&!renewed){ renewed=true; await this.refresh(); continue; }
+      if((r.status===429||r.status>=500)&&k<3){ await new Promise(z=>setTimeout(z,1000*2**k)); continue; } // busy: wait and ask again
+      break; }
     const txt=await r.text(); let data=null; try{ data=txt?JSON.parse(txt):null; }catch(e){ data=txt; }
     if(!r.ok){ const msg=(data&&(data.msg||data.message||data.error_description||data.error))||`Request failed (${r.status})`; const err=new Error(msg); err.status=r.status; throw err; }
     return data;
   },
   async refresh(){ const c=this.cfg;
-    const r=await fetch(c.url+"/auth/v1/token?grant_type=refresh_token",{method:"POST",headers:{apikey:c.key,"Content-Type":"application/json"},body:JSON.stringify({refresh_token:c.session.refresh_token})});
+    // another tab may have renewed it already; using the old one again would sign both out
+    try{ const o=JSON.parse(localStorage.getItem("pr-cloud")||"null"); if(o&&o.url===c.url&&o.session&&o.session.refresh_token!==c.session.refresh_token&&o.session.user_id===c.session.user_id&&o.session.expires_at>c.session.expires_at){ c.session=o.session; if(c.session.expires_at*1000>Date.now()+60000) return; } }catch(e){}
+    const r=await this.fetch(c.url+"/auth/v1/token?grant_type=refresh_token",{method:"POST",headers:{apikey:c.key,"Content-Type":"application/json"},body:JSON.stringify({refresh_token:c.session.refresh_token})});
     const d=await r.json().catch(()=>({}));
-    if(!r.ok||!d.access_token){ const e=new Error("Your sign-in expired. Sign in again to keep syncing."); e.signedOut=true; throw e; }
-    c.session=pickSession(d,c.session); this.save(); },
+    if(!r.ok||!d.access_token){ // only a real "no" signs you out; a busy or broken server is just tried again later
+      if(r.status===429||r.status>=500||r.ok) throw new Error(`The server is busy (${r.status}). It will try again in a minute.`);
+      const e=new Error("Your sign-in expired. Sign in again to keep syncing."); e.signedOut=true; throw e; }
+    c.session=pickSession(d,c.session); c.skew=Math.abs(c.session.skew)>60000?c.session.skew:0; this.save(); },
   /* --- account --- */
   async signIn({url,key,email,password,create}){
     url=url.trim().replace(/\/+$/,""); key=key.trim();
@@ -2985,17 +2995,19 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
     const d=await r.json().catch(()=>({}));
     if(!r.ok) throw new Error(d.msg||d.error_description||d.message||d.error||`Sign-in failed (${r.status})`);
     if(!d.access_token) throw new Error("Account created. Confirm it from the email Supabase sent, then sign in. (Or turn off “Confirm email” in Supabase so this step isn't needed.)");
-    this.cfg={url,key,session:pickSession(d),cursor:null,lastSync:null}; this.save();
+    const session=pickSession(d); this.cfg={url,key,session,skew:Math.abs(session.skew)>60000?session.skew:0,cursor:null,lastSync:null}; this.save();
     await this.sync(true);
   },
   signOut(){ if(this.cfg){ const {url,key}=this.cfg; this.cfg={url,key}; this.save(); } this.setState("off"); },
+  progress(t){ this.note=t; const el=$("#acctStatus"); if(el) el.textContent=cloudStatusText(); renderCloudPill(); }, note:"", skipped:[],
   /* --- scheduling --- */
   soon(){ if(!this.on) return; clearTimeout(this.timer); this.timer=setTimeout(()=>this.sync(),1500); },
   async sync(first=false){
     if(!this.on) { this.setState("off"); return; }
     if(this.busy){ this.again=true; return; }
-    this.busy=true; this.setState("syncing");
-    try{ await this.pull(); await this.push(); this.cfg.lastSync=Date.now(); this.save(); this.setState("ok"); }
+    this.busy=true; this.note=""; this.setState("syncing");
+    try{ this.skipped=[]; await this.pull(); if(first||!this.cfg.checked||Date.now()-this.cfg.checked>864e5||this.cfg.checked>Date.now()) await this.reconcile(); await this.push(); this.cfg.lastSync=Date.now(); this.save();
+      if(this.skipped.length) this.setState("error",`${this.skipped.length} item${this.skipped.length===1?"":"s"} couldn't be uploaded (${this.skipped[0]}). Everything else is synced.`); else this.setState("ok"); }
     catch(e){ console.warn("sync",e);
       if(e.signedOut){ this.signOut(); this.setState("off",e.message); toast(e.message); }
       else this.setState(navigator.onLine===false||e instanceof TypeError?"offline":"error",e.message); }
@@ -3004,15 +3016,28 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
   /* --- pull: everything changed on the server since our last look --- */
   async pull(){
     const c=this.cfg; let changed=false; const needFiles=S.pieces.filter(p=>!p.sample&&(!p.hasXml||(p.midi&&!p.midi.b64)));
-    const q=c.cursor?`&modified_at=gt.${encodeURIComponent(c.cursor)}`:"";
-    const rows=await this.req(`/rest/v1/items?select=kind,id,data,updated,deleted,modified_at&order=modified_at.asc${q}`);
-    for(const row of rows||[]){
-      if(!c.cursor||row.modified_at>c.cursor) c.cursor=row.modified_at;
+    // servers answer at most 1000 rows at a time, so ask page by page until there's nothing left. The cursor is only moved once a page is stored.
+    const sel="/rest/v1/items?select=kind,id,data,updated,deleted,modified_at&order=modified_at.asc,id.asc&limit=500"; let got=0;
+    // look back a little each time: two devices writing at once can land slightly out of order
+    let from=c.cursor?new Date(new Date(c.cursor).getTime()-30000).toISOString():null, lastId=null;
+    for(;;){ const E=encodeURIComponent, q=!from?"":lastId===null?`&modified_at=gt.${E(from)}`:`&or=${E(`(modified_at.gt."${from}",and(modified_at.eq."${from}",id.gt."${lastId}"))`)}`;
+      const rows=await this.req(sel+q)||[]; if(!rows.length) break; got+=rows.length; if(got>=200) this.progress(`Checking ${got}`);
+      if(await this.apply(rows,needFiles)) changed=true;
+      const end=rows[rows.length-1]; from=end.modified_at; lastId=end.id; if(!c.cursor||from>c.cursor) c.cursor=from; this.save(); }
+    if(await this.fetchFiles(needFiles)) changed=true;
+    this.save();
+    if(changed&&!$("#viewLibrary").hidden&&$("#scrim").hidden) renderLibrary();
+  },
+  /* put a page of server rows into the library */
+  async apply(rows,needFiles){
+    let changed=false; const store=new Map(); // pieces to write, in one go
+    const gone=new Map(); for(const t of await getTombstones()) gone.set(t.kind+"|"+t.id,Math.max(t.updated,gone.get(t.kind+"|"+t.id)||0));
+    for(const row of rows){ if(!row.deleted&&(gone.get(row.kind+"|"+row.id)||0)>=row.updated) continue; // deleted here, and that hasn't been sent yet
       if(row.kind==="piece"){
         const i=pieceIndex(row.id), local=S.pieces[i];
-        if(row.deleted){ if(local&&(local.updated||0)<=row.updated){ S.pieces.splice(i,1); await DB.del("pieces",row.id); changed=true; } continue; }
+        if(row.deleted){ if(local&&(local.updated||0)<=row.updated){ S.pieces.splice(i,1); store.delete(row.id); await DB.del("pieces",row.id); changed=true; } continue; }
         const d=row.data;
-        if(!local){ const p={...d,hasXml:false,_synced:row.updated}; if(p.midi) p.midi={name:p.midi.name,b64:null}; S.pieces.push(p); needFiles.push(p); changed=true; continue; }
+        if(!local){ if(!d||!Object.keys(d).length) continue; const p={...d,hasXml:false,_synced:row.updated,updated:row.updated,_xmlPushed:d.xmlRev,_midiPushed:d.midi?d.midiRev:undefined}; if(p.midi) p.midi={name:p.midi.name,b64:null}; S.pieces.push(p); needFiles.push(p); store.set(p.id,p); changed=true; continue; }
         const merged=mergeAttempts(local.attempts,d.attempts); const ml=mergeLearn(local.learn,d.learn);
         const attemptsGrew=merged.length>(local.attempts||[]).length||learnSig(ml)!==learnSig(local.learn);
         if(row.updated>(local.updated||0)){
@@ -3020,9 +3045,9 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
           const p={...d,attempts:merged,learn:ml,lastPlayed:Math.max(local.lastPlayed||0,d.lastPlayed||0)||null,plays:Math.max(local.plays||0,d.plays||0),hasXml:!!keepXml,...(keepXml&&local.xml?{xml:local.xml}:{}),
             midi:d.midi?{name:d.midi.name,b64:keepMidi}:undefined,updated:row.updated,_synced:row.updated,_xmlPushed:d.xmlRev,_midiPushed:d.midiRev};
           if(!p.midi) delete p.midi;
-          if(merged.length>(d.attempts||[]).length||learnSig(ml)!==learnSig(d.learn)) p.updated=Date.now(); // we hold runs or medals the server hasn't seen yet
-          S.pieces[i]=p; if(S.cur&&S.cur.id===p.id) S.cur=p; if(!keepXml||(p.midi&&!keepMidi)) needFiles.push(p); else await DB.put("pieces",p); changed=true;
-        } else if(attemptsGrew){ local.attempts=merged; local.learn=ml; local.lastPlayed=Math.max(local.lastPlayed||0,d.lastPlayed||0)||null; await DB.put("pieces",local); changed=true; }
+          if(merged.length>(d.attempts||[]).length||learnSig(ml)!==learnSig(d.learn)) p.updated=stamp(row.updated); // we hold runs or medals the server hasn't seen yet
+          S.pieces[i]=p; if(S.cur&&S.cur.id===p.id) S.cur=p; if(!keepXml||(p.midi&&!keepMidi)) needFiles.push(p); store.set(p.id,p); changed=true;
+        } else if(attemptsGrew){ local.attempts=merged; local.learn=ml; local.lastPlayed=Math.max(local.lastPlayed||0,d.lastPlayed||0)||null; store.set(local.id,local); changed=true; }
       } else if(row.kind==="collection"){
         const i=S.collections.findIndex(x=>x.id===row.id), local=S.collections[i];
         if(row.deleted){ if(local&&(local.updated||0)<=row.updated){ S.collections.splice(i,1); await DB.del("collections",row.id); changed=true; } continue; }
@@ -3032,51 +3057,77 @@ const Cloud={ cfg:null, state:"off", detail:"", busy:false, timer:null, again:fa
           S.settings={...S.settings,...row.data,...keep,updated:row.updated,_synced:row.updated}; await DB.put("meta",{id:"settings",...S.settings}); Audio.setVolumes(); }
       }
     }
-    // fetch score / MIDI files for pieces that are new or changed on another device
-    for(let k=0;k<needFiles.length;k+=15){
-      const batch=needFiles.slice(k,k+15); const ids=[];
+    await DB.putMany("pieces",[...store.values()]); return changed; },
+  /* fetch score / MIDI files for pieces that are new or changed on another device. A piece whose score hasn't arrived yet stays hidden and is asked for again next sync */
+  async fetchFiles(list){
+    let changed=false; const seen=new Set(), need=list.filter(p=>!seen.has(p.id)&&seen.add(p.id)&&pieceById(p.id)===p&&(!p.hasXml||(p.midi&&!p.midi.b64)));
+    for(let k=0;k<need.length;k+=15){
+      if(need.length>15) this.progress(`Downloading ${Math.min(k+15,need.length)} of ${need.length}`);
+      const batch=need.slice(k,k+15); const ids=[];
       for(const p of batch){ if(!p.hasXml) ids.push(p.id+":xml"); if(p.midi&&!p.midi.b64) ids.push(p.id+":midi"); }
-      if(ids.length) changed=true;
-      const files=ids.length?await this.req(`/rest/v1/files?select=id,content&id=in.(${ids.map(x=>`"${x}"`).join(",")})`):[];
-      const map=new Map((files||[]).map(f=>[f.id,f.content]));
-      for(const p of batch){
-        if(!p.hasXml){ const v=map.get(p.id+":xml"); if(v!=null) p.xml=await unpackText(v); }
-        if(p.midi&&!p.midi.b64){ const v=map.get(p.id+":midi"); if(v!=null) p.midi.b64=await unpackText(v); else delete p.midi; }
-        await DB.put("pieces",p); // a piece whose score hasn't arrived yet stays hidden and is fetched again next sync
-      }
+      const files=await this.req(`/rest/v1/files?select=id,content&id=in.(${ids.map(x=>`"${x}"`).join(",")})`);
+      const map=new Map((files||[]).map(f=>[f.id,f.content])); const got=[];
+      for(const p of batch){ let hit=false;
+        if(!p.hasXml){ const v=map.get(p.id+":xml"); if(v!=null){ p.xml=await unpackText(v); hit=true; } }
+        if(p.midi&&!p.midi.b64){ const v=map.get(p.id+":midi"); if(v!=null) p.midi.b64=await unpackText(v); else delete p.midi; hit=true; }
+        if(hit) got.push(p); }
+      if(got.length){ changed=true; await DB.putMany("pieces",got); }
     }
-    this.save();
-    if(changed&&!$("#viewLibrary").hidden) renderLibrary();
-  },
-  /* --- push: local changes the server hasn't seen --- */
+    return changed; },
+  /* once a day, on sign-in and on "Sync now": compare the full lists, so anything ever missed in either direction is put right */
+  async reconcile(){
+    this.progress("Checking everything"); const c=this.cfg, there=new Map(); let last="";
+    for(;;){ const rows=await this.req(`/rest/v1/items?select=kind,id,updated,deleted&order=id.asc&limit=500${last?`&id=gt.${encodeURIComponent(last)}`:""}`)||[]; if(!rows.length) break; for(const x of rows) there.set(x.kind+"|"+x.id,x); last=rows[rows.length-1].id; }
+    const want=[]; for(const [k,x] of there){ if(x.kind==="settings") continue; const l=x.kind==="piece"?pieceById(x.id):S.collections.find(z=>z.id===x.id); if(x.deleted?l&&(l.updated||0)<=x.updated:!l||x.updated>(l.updated||0)) want.push(x.id); }
+    const tomb=new Set((await getTombstones()).map(t=>t.id)), ask=want.filter(id=>!tomb.has(id)), needFiles=[]; let changed=false;
+    for(let k=0;k<ask.length;k+=40){ const rows=await this.req(`/rest/v1/items?select=kind,id,data,updated,deleted,modified_at&id=in.(${ask.slice(k,k+40).map(x=>`"${x}"`).join(",")})`)||[]; if(await this.apply(rows,needFiles)) changed=true; }
+    if(await this.fetchFiles(needFiles)) changed=true;
+    // things we believed were uploaded but aren't there: upload them again
+    for(const p of S.pieces) if(!p.sample&&p._synced&&!there.has("piece|"+p.id)){ p._synced=0; p._xmlPushed=null; p._midiPushed=null; }
+    for(const col of S.collections) if(!col.sample&&col._synced&&!there.has("collection|"+col.id)) col._synced=0;
+    // scores listed there whose file never arrived: only checked for pieces we hold
+    const files=new Set(); last=""; for(;;){ const rows=await this.req(`/rest/v1/files?select=id&order=id.asc&limit=500${last?`&id=gt.${encodeURIComponent(last)}`:""}`)||[]; if(!rows.length) break; for(const x of rows) files.add(x.id); last=rows[rows.length-1].id; }
+    for(const p of S.pieces) if(!p.sample&&p.hasXml&&p._xmlPushed&&!files.has(p.id+":xml")){ p._xmlPushed=null; }
+    c.checked=Date.now(); this.save(); this.note=""; if(changed&&!$("#viewLibrary").hidden&&$("#scrim").hidden) renderLibrary(); },
+  /* --- push: local changes the server hasn't seen. A few pieces at a time, each lot ticked off as it lands, so an interrupted upload carries on where it stopped --- */
+  async send(table,key,body){ if(body.length) await this.req(`/rest/v1/${table}?on_conflict=${key}`,{method:"POST",body,headers:{Prefer:"resolution=merge-duplicates,return=minimal"}}); },
+  async sendSafely(jobs,each){ // if the server refuses a lot, send them one by one so a single bad item can't hold up the rest
+    try{ await each(jobs); }
+    catch(e){ if(e.signedOut||!e.status||e.status===401||e.status===429||e.status>=500) throw e;
+      if(jobs.length===1){ this.skipped.push(`${jobs[0].name}: ${e.message}`); return; }
+      for(const x of jobs) await this.sendSafely([x],each); } },
   async push(){
-    const c=this.cfg, uidUser=c.session.user_id, rows=[], files=[], after=[], light=[], lost=new Set();
-    for(const p of S.pieces){ if(p.sample||!p.hasXml) continue;
-      if(!p.updated) p.updated=p.added||Date.now();
-      if(!p.xmlRev) p.xmlRev=uid();
-      if(p.midi&&p.midi.b64&&!p.midiRev) p.midiRev=uid();
-      if((p._synced||0)>=p.updated&&p._xmlPushed===p.xmlRev&&(!p.midi||p._midiPushed===p.midiRev)) continue;
-      rows.push({user_id:uidUser,kind:"piece",id:p.id,data:pieceData(p),updated:p.updated,deleted:false});
-      if(p._xmlPushed!==p.xmlRev) files.push(async()=>{ const x=await Scores.get(p); if(!x) lost.add(p.id); return x?{user_id:uidUser,id:p.id+":xml",content:await packText(x)}:null; });
-      if(p.midi&&p.midi.b64&&p._midiPushed!==p.midiRev) files.push(async()=>({user_id:uidUser,id:p.id+":midi",content:p.midi.b64}));
-      after.push(()=>{ if(lost.has(p.id)) return; p._synced=p.updated; p._xmlPushed=p.xmlRev; p._midiPushed=p.midi?p.midiRev:undefined; light.push(p); });
-    }
-    for(const col of S.collections){ if(col.sample) continue; if(!col.updated) col.updated=col.created||Date.now(); if((col._synced||0)>=col.updated) continue;
-      const {_synced,...data}=col; rows.push({user_id:uidUser,kind:"collection",id:col.id,data,updated:col.updated,deleted:false});
-      after.push(()=>{ col._synced=col.updated; return DB.put("collections",col); }); }
-    if((S.settings.updated||0)>(S.settings._synced||0)){ const {_synced,updated,...data}=S.settings; for(const k of LOCAL_ONLY_SETTINGS) delete data[k];
-      rows.push({user_id:uidUser,kind:"settings",id:"settings",data,updated:S.settings.updated,deleted:false});
-      after.push(()=>{ S.settings._synced=S.settings.updated; return DB.put("meta",{id:"settings",...S.settings}); }); }
+    const c=this.cfg, uidUser=c.session.user_id, rowOf=(kind,id,data,updated,deleted=false)=>({user_id:uidUser,kind,id,data,updated,deleted});
+    const due=S.pieces.filter(p=>{ if(p.sample||!p.hasXml) return false;
+      if(!p.updated) p.updated=stamp(p.added); if(!p.xmlRev) p.xmlRev=uid(); if(p.midi&&p.midi.b64&&!p.midiRev) p.midiRev=uid();
+      return !((p._synced||0)>=p.updated&&p._xmlPushed===p.xmlRev&&(!p.midi||p._midiPushed===p.midiRev)); });
+    const jobs=due.map(p=>({name:p.title,p}));
+    for(let k=0;k<jobs.length;k+=20){ if(jobs.length>20) this.progress(`Uploading ${Math.min(k+20,jobs.length)} of ${jobs.length}`);
+      await this.sendSafely(jobs.slice(k,k+20),async lot=>{ const rows=[], done=[]; let files=[];
+        // files first, so another device never sees a piece whose score isn't there yet
+        for(const {p} of lot){ const was={p,updated:p.updated,xmlRev:p.xmlRev,midiRev:p.midi?p.midiRev:undefined};
+          if(p._xmlPushed!==p.xmlRev){ const x=await Scores.get(p); if(!x) continue; files.push({user_id:uidUser,id:p.id+":xml",content:await packText(x)}); }
+          if(p.midi&&p.midi.b64&&p._midiPushed!==p.midiRev) files.push({user_id:uidUser,id:p.id+":midi",content:p.midi.b64});
+          rows.push(rowOf("piece",p.id,pieceData(p),p.updated)); done.push(was); }
+        for(let q=0;q<files.length;q+=5) await this.send("files","user_id,id",files.slice(q,q+5));
+        await this.send("items","user_id,kind,id",rows);
+        for(const w of done){ w.p._synced=w.updated; w.p._xmlPushed=w.xmlRev; w.p._midiPushed=w.midiRev; } // edited meanwhile? then it's newer than _synced and goes up next time
+        await DB.putMany("pieces",done.map(w=>w.p).filter(p=>pieceById(p.id)===p)); }); }
+    const cols=S.collections.filter(col=>!col.sample&&((col.updated=col.updated||col.created||stamp()),(col._synced||0)<col.updated)).map(col=>({name:col.name,col}));
+    for(let k=0;k<cols.length;k+=20) await this.sendSafely(cols.slice(k,k+20),async lot=>{ const at=lot.map(({col})=>col.updated); await this.send("items","user_id,kind,id",lot.map(({col})=>{ const {_synced,...data}=col; return rowOf("collection",col.id,data,col.updated); }));
+      for(let q=0;q<lot.length;q++){ lot[q].col._synced=at[q]; await DB.put("collections",lot[q].col); } });
+    if((S.settings.updated||0)>(S.settings._synced||0)){ const {_synced,updated,...data}=S.settings, at=S.settings.updated; for(const k of LOCAL_ONLY_SETTINGS) delete data[k];
+      await this.sendSafely([{name:"Settings"}],async()=>{ await this.send("items","user_id,kind,id",[rowOf("settings","settings",data,at)]); S.settings._synced=at; await DB.put("meta",{id:"settings",...S.settings}); }); }
     const tomb=await getTombstones();
-    for(const t of tomb) rows.push({user_id:uidUser,kind:t.kind,id:t.id,data:{},updated:t.updated,deleted:true});
-    // files first, so another device never sees a piece whose score isn't there yet
-    for(let k=0;k<files.length;k+=5){ const body=[]; for(const f of files.slice(k,k+5)){ const x=await f(); if(x) body.push(x); } if(body.length) await this.req("/rest/v1/files?on_conflict=user_id,id",{method:"POST",body,headers:{Prefer:"resolution=merge-duplicates,return=minimal"}}); }
-    for(let k=0;k<rows.length;k+=50) await this.req("/rest/v1/items?on_conflict=user_id,kind,id",{method:"POST",body:rows.slice(k,k+50),headers:{Prefer:"resolution=merge-duplicates,return=minimal"}});
-    for(const f of after) await f(); await DB.putMany("pieces",light);
-    if(tomb.length) await DB.put("meta",{id:"tombstones",list:[]});
+    if(tomb.length){ const last=new Map(); for(const t of tomb){ const o=last.get(t.kind+"|"+t.id); if(!o||t.updated>o.updated) last.set(t.kind+"|"+t.id,t); } // each once: the server refuses a list that names something twice
+      const list=[...last.values()].filter(t=>!(t.kind==="piece"?pieceById(t.id):S.collections.find(x=>x.id===t.id))).map(t=>({name:"a deletion",t})); // brought back since (from a backup, say): not a deletion any more
+      for(let k=0;k<list.length;k+=50) await this.sendSafely(list.slice(k,k+50),lot=>this.send("items","user_id,kind,id",lot.map(({t})=>rowOf(t.kind,t.id,{},t.updated,true))));
+      const sent=new Set(tomb.map(t=>t.kind+t.id+t.updated)); await DB.put("meta",{id:"tombstones",list:(await getTombstones()).filter(t=>!sent.has(t.kind+t.id+t.updated))}); }
   }
 };
-function pickSession(d,prev={}){ return {access_token:d.access_token,refresh_token:d.refresh_token||prev.refresh_token,expires_at:d.expires_at||(d.expires_in?Math.floor(Date.now()/1000)+d.expires_in:null),user_id:(d.user&&d.user.id)||prev.user_id,email:(d.user&&d.user.email)||prev.email}; }
+function pickSession(d,prev={}){ // the expiry is worked out on this device's own clock, so a wrong clock can't make a fresh sign-in look expired
+  const now=Date.now()/1000, life=+d.expires_in||3600;
+  return {access_token:d.access_token,refresh_token:d.refresh_token||prev.refresh_token,expires_at:Math.floor(now)+life,skew:d.expires_at?Math.round((d.expires_at-life-now)*1000):(prev.skew||0),user_id:(d.user&&d.user.id)||prev.user_id,email:(d.user&&d.user.email)||prev.email}; }
 function pieceData(p){ const {xml,hasXml,_synced,_xmlPushed,_midiPushed,...rest}=p; if(rest.midi) rest.midi={name:rest.midi.name}; return rest; }
 function mergeLearn(a,b){ // medals: keep the earliest award, best score and most tries from either device
   const out={cells:{}}; for(const src of [a,b]) for(const [k,c] of Object.entries((src&&src.cells)||{})){ const o=out.cells[k];
@@ -3087,7 +3138,7 @@ const learnSig=l=>JSON.stringify(Object.entries((l&&l.cells)||{}).sort().map(([k
 function mergeAttempts(a=[],b=[]){ const seen=new Map(); for(const x of [...(a||[]),...(b||[])]) seen.set(x.date+"|"+x.mode,x); return [...seen.values()].sort((x,y)=>x.date-y.date).slice(-300); }
 async function getTombstones(){ try{ const t=(await DB.all("meta")).find(x=>x.id==="tombstones"); return t?t.list:[]; }catch(e){ return []; } }
 async function addTombstone(kind,id){ return addTombstones([{kind,id}]); }
-async function addTombstones(add){ if(!add.length) return; const list=await getTombstones(); for(const t of add) list.push({...t,updated:Date.now()}); await DB.put("meta",{id:"tombstones",list}); Cloud.soon(); }
+async function addTombstones(add){ if(!add.length) return; const list=await getTombstones(); for(const t of add) list.push({kind:t.kind,id:t.id,updated:stamp(t.updated)}); await DB.put("meta",{id:"tombstones",list}); Cloud.soon(); }
 async function packText(txt){ // gzip + base64 keeps big MusicXML files small on the server
   if(typeof CompressionStream==="undefined") return "txt:"+txt;
   const buf=await new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer(); return "gz:"+bufToB64(buf); }
@@ -3095,13 +3146,13 @@ async function unpackText(v){ if(v.startsWith("gz:")){ const out=await new Respo
   return v.startsWith("txt:")?v.slice(4):v; }
 function cloudStatusText(){ const c=Cloud;
   if(!c.on) return c.detail||"Not signed in. Your library is only on this device.";
-  if(c.state==="syncing") return "Syncing…";
+  if(c.state==="syncing") return "Syncing… "+(c.note||"");
   if(c.state==="offline") return "Offline. Changes are saved on this device and sync when you're back online.";
   if(c.state==="error") return "Sync problem: "+c.detail;
   return c.cfg.lastSync?`Synced ${ago(c.cfg.lastSync).replace(/^Played /,"")}`:"Signed in";
 }
 function renderCloudPill(){ const b=$("#cloudPill"); if(!b) return; const st=Cloud.on?Cloud.state:"off";
-  b.className="pill cloud "+st; $("#cloudText").textContent= st==="off"?"Sign in to sync": st==="syncing"?"Syncing…": st==="offline"?"Offline": st==="error"?"Sync problem":"Synced"; }
+  b.className="pill cloud "+st; $("#cloudText").textContent= st==="off"?"Sign in to sync": st==="syncing"?(Cloud.note||"Syncing…"): st==="offline"?"Offline": st==="error"?"Sync problem":"Synced"; }
 function openAccount(){
   const c=Cloud.cfg||{};
   if(Cloud.on){ sheet(`<h2>Account</h2>
@@ -3110,7 +3161,7 @@ function openAccount(){
       <div class="field"><span>Another device</span><div class="note">Copy this setup code and paste it on your other device's sign-in screen, then use the same email and password. It holds your project address and public key, not your password.</div>
         <div class="row"><input type="text" id="acctCode" readonly value="${esc(setupCode(c))}" style="flex:1;min-width:0;font-family:var(--f-mono);font-size:12px"><button class="btn small" id="acctCopy" type="button">Copy</button></div></div>
       <div class="row"><button class="btn danger" id="acctOut" type="button">Sign out</button><div class="spacer"></div><button class="btn" data-close type="button">Close</button><button class="btn primary" id="acctSync" type="button">Sync now</button></div>`);
-    $("#acctSync").onclick=()=>Cloud.sync();
+    $("#acctSync").onclick=()=>Cloud.sync(true);
     $("#acctCopy").onclick=async()=>{ const i=$("#acctCode"); try{ await navigator.clipboard.writeText(i.value); toast("Setup code copied"); }catch(e){ i.select(); } };
     $("#acctOut").onclick=()=>{ Cloud.signOut(); closeSheet(); toast("Signed out. Your library stays on this device."); };
     return; }
@@ -3125,7 +3176,7 @@ function openAccount(){
     <div class="row"><button class="btn" id="acCreate" type="button">Create account</button><div class="spacer"></div><button class="btn" data-close type="button">Cancel</button><button class="btn primary" id="acIn" type="button">Sign in</button></div>`);
   $("#acCode").oninput=e=>{ const v=readSetupCode(e.target.value); if(v){ $("#acUrl").value=v.u; $("#acKey").value=v.k; $("#acMsg").textContent="Project details filled in. Now enter your email and password."; } };
   const go=async create=>{ const msg=$("#acMsg"); const btns=[$("#acIn"),$("#acCreate")]; btns.forEach(b=>b.disabled=true); msg.textContent=create?"Creating your account…":"Signing in…";
-    try{ await Cloud.signIn({url:$("#acUrl").value,key:$("#acKey").value,email:$("#acEmail").value,password:$("#acPass").value,create}); closeSheet(); toast(Cloud.state==="ok"?"Signed in · library synced":"Signed in"); renderLibrary(); }
+    try{ await Cloud.signIn({url:$("#acUrl").value,key:$("#acKey").value,email:$("#acEmail").value,password:$("#acPass").value,create}); if(!Cloud.on) throw new Error(Cloud.detail||"The server signed you out again. Please try once more."); closeSheet(); toast(Cloud.state==="ok"?"Signed in · library synced":"Signed in"); renderLibrary(); }
     catch(e){ msg.textContent=e.message; btns.forEach(b=>b.disabled=false); } };
   $("#acIn").onclick=()=>go(false); $("#acCreate").onclick=()=>go(true);
 }
