@@ -1653,10 +1653,10 @@ function listPieces(){
 }
 /* Learn section counts for the library cards: worked out in the background, one piece at a time, and cached */
 const secCache=new Map(); let secTimer=null; // piece id -> {k,sections,total,keys:Set,keyText,units}; saved, so it's only worked out again if the score or section length changes
-const secKey=p=>(p.xmlRev||p.added||"")+"|"+(S.settings.learnBars||4)+"|"+(p.sections?JSON.stringify(p.sections):"");
+const secKey=p=>(p.xmlRev||p.added||"")+"|"+(S.settings.learnBars||4)+"|"+(p.sections?JSON.stringify(p.sections):"")+(p.noWhole?"|nw":"");
 function sectionCount(p){ const c=secCache.get(p.id); return c&&c.k===secKey(p)?c:null; }
 function countSections(p,xml,sc){ let info;
-  try{ sc=sc||parseScore(xml); const plan=makeLearnPlan(sc,S.settings.learnBars||4,p.sections), cells=planCells(plan);
+  try{ sc=sc||parseScore(xml); const plan=makeLearnPlan(sc,S.settings.learnBars||4,p.sections,p.noWhole), cells=planCells(plan);
     info={sections:plan.units.reduce((n,u)=>n+u.sections.length,0),total:cells.length,keys:new Set(cells.map(c=>c.key)),keyText:keyLabel(sc),units:plan.multi?plan.units.length:0}; }
   catch(e){ info={sections:0,total:0,keys:new Set(),keyText:"",units:0}; }
   info.id=p.id; info.k=secKey(p); secCache.set(p.id,info); return info; }
@@ -2337,7 +2337,7 @@ function setBars(a,b){ S.from=a; S.to=b; $("#barFrom").value=a; $("#barTo").valu
 function saveRange(){ const p=S.cur; if(!p||S.mode==="learn") return; const n=S.score.measures.length; p.settings={...p.settings,range:S.from===1&&S.to===n?null:[S.from,S.to]}; savePiece(p); }
 /* the section picker: the same sections Learn uses (yours, if you set them), plus the whole piece */
 function secOptions(){ const n=S.score.measures.length, out=[{a:1,b:n,label:"Whole piece"}];
-  try{ const plan=makeLearnPlan(S.score,S.settings.learnBars||4,S.cur&&S.cur.sections);
+  try{ const plan=makeLearnPlan(S.score,S.settings.learnBars||4,S.cur&&S.cur.sections,S.cur&&S.cur.noWhole);
     for(const u of plan.units){ const pre=plan.multi?u.key+": ":"";
       if(plan.multi) out.push({a:u.from,b:u.to,label:`${u.key}: whole`});
       u.sections.forEach((x,i)=>{ if(!(x.from===1&&x.to===n)) out.push({a:x.from,b:x.to,label:`${pre}Section ${i+1} (${x.from===x.to?x.from:x.from+"–"+x.to})`}); }); } }catch(e){}
@@ -2739,7 +2739,9 @@ function makeSections(score,L,from=1,to=score.measures.length){
 function parseSections(txt,n){ const out=[]; for(const part of String(txt||"").split(/[,;]+/)){ const m=part.trim().match(/^(\d+)\s*(?:[-–—]|to)?\s*(\d+)?$/i); if(!m) continue;
     let a=+m[1], b=m[2]?+m[2]:a; if(b<a) [a,b]=[b,a]; a=clamp(a,1,n); b=clamp(b,1,n); out.push([a,b]); }
   out.sort((x,y)=>x[0]-y[0]); const res=[]; for(const r of out){ const l=res[res.length-1]; if(l&&r[0]<=l[1]) r[0]=l[1]+1; if(r[0]<=r[1]) res.push(r); } return res; }
-function makeLearnPlan(score,L,custom){
+/* noWhole: the sections are separate drills, so there's no "Whole piece" step and no medals for it */
+function makeLearnPlan(score,L,custom,noWhole){ const plan=planSections(score,L,custom); if(noWhole&&!plan.multi) for(const u of plan.units) if(u.sections.length>1) u.whole=null; return plan; }
+function planSections(score,L,custom){
   const ms=score.measures, runs=[];
   if(Array.isArray(custom)){ const n=ms.length; let secs=custom.filter(r=>r[0]>=1&&r[1]<=n&&r[0]<=r[1]).map(r=>({from:r[0],to:r[1]}));
     if(!secs.length) secs=[{from:1,to:n}];
@@ -2765,7 +2767,7 @@ function posLabel(pos,withUnit=true){ const unit=S.learnPlan.units[pos.u], s=uni
   const what= s ? `Section ${pos.i+1}` : S.learnPlan.multi ? "Whole key" : "Whole piece";
   return (withUnit&&S.learnPlan.multi?unit.key+" · ":"")+what; }
 function setupLearn(){
-  S.learnPlan=makeLearnPlan(S.score,S.settings.learnBars||4,S.cur&&S.cur.sections); S.learnCells=planCells(S.learnPlan);
+  S.learnPlan=makeLearnPlan(S.score,S.settings.learnBars||4,S.cur&&S.cur.sections,S.cur&&S.cur.noWhole); S.learnCells=planCells(S.learnPlan);
   const p=S.cur; p.learn=p.learn||{cells:{}};
   const {earned,total}=countCells(S.learnCells); if(p.learn.total!==total||p.learn.earned!==earned){ p.learn.total=total; p.learn.earned=earned; savePiece(p); }
   const t=nextLearnTarget()||{u:0,i:0,lv:0}; selectLearn(t.u,t.i,t.lv,false);
@@ -2834,8 +2836,9 @@ function editSections(){ const p=S.cur, n=S.score.measures.length, unit=S.learnP
   const cur=unit.sections.length===1&&unit.sections[0].from===1&&unit.sections[0].to===n?"":unit.sections.map(s=>s.from===s.to?`${s.from}`:`${s.from}–${s.to}`).join(", ");
   sheet(`<h2>Sections</h2><p class="note">The piece has ${n} bar${n>1?"s":""}. List the bar ranges to learn one at a time, like <b>1–4, 5–8</b>. Leave it empty to learn the whole piece in one go.</p>
     <label class="field">Sections<input type="text" id="secTxt" value="${esc(cur)}" placeholder="Whole piece"></label>
+    <label class="checkrow" style="display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="secWhole" ${p.noWhole?"":"checked"}><span>Finish with the whole piece <span class="note">Untick this if the sections are separate drills. The medals you've already won are kept.</span></span></label>
     <div class="row end"><button class="btn" id="secAuto">Automatic</button><button class="btn" data-close>Cancel</button><button class="btn primary" id="secOk">Save</button></div>`);
-  const apply=async v=>{ if(v===undefined) delete p.sections; else p.sections=v; await savePiece(p); closeSheet(); setupLearn(); toast(v===undefined?"Sections back to automatic":v.length?`Sections: ${v.map(r=>r[0]===r[1]?r[0]:r[0]+"–"+r[1]).join(", ")}`:"Learning the whole piece in one go"); };
+  const apply=async v=>{ if(v===undefined) delete p.sections; else p.sections=v; p.noWhole=!$("#secWhole").checked; await savePiece(p); closeSheet(); setupLearn(); const nw=p.noWhole&&S.learnPlan.units[0].sections.length>1?", without the whole piece":""; toast((v===undefined?"Sections back to automatic":v.length?`Sections: ${v.map(r=>r[0]===r[1]?r[0]:r[0]+"–"+r[1]).join(", ")}`:"Learning the whole piece in one go")+nw); };
   $("#secOk").onclick=()=>apply(parseSections($("#secTxt").value,n));
   $("#secAuto").onclick=()=>apply(undefined); }
 function learnOpen(){ try{ return localStorage.getItem("pr-learn-open")==="1"; }catch(e){ return false; } }
