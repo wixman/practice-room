@@ -521,7 +521,7 @@ body.focus #fsBtn{border-color:var(--cool);background:var(--cool-soft)}
           <input type="number" id="barFrom" min="1" value="1" inputmode="numeric" aria-label="First bar">
           <span class="note">to</span>
           <input type="number" id="barTo" min="1" value="1" inputmode="numeric" aria-label="Last bar">
-          <button class="toggle" type="button" id="tgLoop" aria-pressed="false" title="Go straight back to the first bar when you reach the end">Loop</button>
+          <button class="toggle" type="button" id="tgLoop" aria-pressed="false" title="Repeat these bars without a break or a count-in">Loop</button>
         </div>
         <div class="optwrap">
           <button class="btn small" type="button" id="optBtn" aria-expanded="false" aria-controls="optsPanel">Options<span class="optcount num" id="optCount"></span><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
@@ -845,7 +845,7 @@ function parseScore(xml){
           const hand= staves>=2 ? (staff===1?"R":"L") : (singleStaffParts ? (pi===0?"R":"L") : "R");
           const ties=kids(el,"tie").map(t=>t.getAttribute("type"));
           const key=hand+":"+midi;
-          if(ties.includes("stop")&&tieOpen.has(key)){ const o=tieOpen.get(key); o.dq+=dur/div; if(!ties.includes("start")) tieOpen.delete(key); continue; }
+          if(ties.includes("stop")&&tieOpen.has(key)){ const o=tieOpen.get(key); if(!o.ties){ o.ties=[]; o.dq0=o.dq; } o.ties.push({q:q0+start/div,m:mi}); o.dq+=dur/div; if(!ties.includes("start")) tieOpen.delete(key); continue; }
           const note={q:q0+start/div,dq:dur/div,midi,hand,m:mi}; if(el.getElementsByTagName("staccato").length||el.getElementsByTagName("staccatissimo").length) note.stac=true;
           notes.push(note); if(ties.includes("start")) tieOpen.set(key,note);
         }
@@ -1046,8 +1046,10 @@ const Audio={ ctx:null, master:null, pianoBus:null, clickBus:null, samples:null,
 };
 /* look-ahead scheduler for long runs */
 function Scheduler(events){ // events: {t (ctx time), fn}
-  events.sort((a,b)=>a.t-b.t); let i=0; const timer=setInterval(()=>{ const now=Audio.ctx.currentTime; while(i<events.length&&events[i].t<now+.3){ events[i].fn(events[i].t); i++; } if(i>=events.length) clearInterval(timer); },40);
-  return {stop(){ clearInterval(timer); }};
+  events.sort((a,b)=>a.t-b.t); let i=0; const timer=setInterval(()=>{ const now=Audio.ctx.currentTime; while(i<events.length&&events[i].t<now+.3){ events[i].fn(events[i].t); i++; } },40);
+  return {stop(){ clearInterval(timer); },
+    add(more){ events=events.slice(i).concat(more).sort((a,b)=>a.t-b.t); i=0; },
+    drop(from){ events=events.slice(i).filter(e=>e.t<from-.001); i=0; }};
 }
 
 // Backing band: walking bass + swing drums generated from chord symbols.
@@ -1330,11 +1332,16 @@ function bandEvents(qs,qe,clk,endOfPiece){
 const MidiIn={ access:null, listeners:new Set(), inputs:[],
   async init(){ if(!navigator.requestMIDIAccess){ this.status("unsupported"); return; }
     try{ this.access=await navigator.requestMIDIAccess({sysex:false}); this.access.onstatechange=()=>this.bind(); this.bind(); }catch(e){ console.warn(e); this.status("denied"); } },
-  bind(){ this.inputs=[]; for(const inp of this.access.inputs.values()){ this.inputs.push(inp); inp.onmidimessage=ev=>this.msg(ev); } this.status(this.inputs.length?"on":"none"); },
+  bind(){ this.inputs=[]; this.down.clear(); this.sus.clear(); this.pedal=false; for(const inp of this.access.inputs.values()){ this.inputs.push(inp); inp.onmidimessage=ev=>this.msg(ev); } this.status(this.inputs.length?"on":"none"); },
   msg(ev){ const [st,d1,d2]=ev.data; const cmd=st&0xf0; const now=performance.now(); let ts=ev.timeStamp||now; if(Math.abs(ts-now)>500) ts=now; // after sleep, some browsers' MIDI clock no longer matches the page's
     const t=ts/1000;
-    if(cmd===0x90&&d2>0) this.emit({on:true,midi:d1,vel:d2,t}); else if(cmd===0x80||(cmd===0x90&&d2===0)) this.emit({on:false,midi:d1,t}); },
-  emit(e){ if(e.on&&S.running) S.running.notes=(S.running.notes||0)+1; for(const f of this.listeners) f(e); },
+    if(cmd===0x90&&d2>0) this.emit({on:true,midi:d1,vel:d2,t}); else if(cmd===0x80||(cmd===0x90&&d2===0)) this.emit({on:false,midi:d1,t});
+    else if(cmd===0xB0&&d1===64) this.setPedal(d2>=64,t); },
+  down:new Set(), sus:new Set(), pedal:false,
+  holds(m){ return this.down.has(m)||this.sus.has(m); },
+  setPedal(on,t){ if(on===this.pedal) return; this.pedal=on; if(!on&&this.sus.size){ this.sus.clear(); for(const f of this.listeners) f({on:false,midi:-1,t}); } }, // pedal up lets go of everything it was holding
+  emit(e){ if(e.on){ this.down.add(e.midi); this.sus.delete(e.midi); } else if(this.down.delete(e.midi)&&this.pedal) this.sus.add(e.midi);
+    if(e.on&&S.running) S.running.notes=(S.running.notes||0)+1; for(const f of this.listeners) f(e); },
   status(s){ const pill=$("#midiPill"), txt=$("#midiText"); pill.classList.toggle("on",s==="on"); pill.classList.toggle("off",s!=="on");
     txt.textContent= s==="on" ? (this.inputs.map(i=>i.name).join(", ")||"Keyboard connected") : s==="unsupported" ? "MIDI not available in this browser" : s==="denied" ? "MIDI access blocked" : "No keyboard"; }
 };
@@ -2291,18 +2298,17 @@ function syncControls(){
   $$("[data-hands]").forEach(b=>{ b.setAttribute("aria-pressed",b.dataset.hands===S.hands); b.disabled= b.dataset.hands!=="B" && !S.score.hands.includes(b.dataset.hands); });
   $("#tPct").textContent=S.tempoPct+"%"; $("#tBpm").textContent="♩ = "+Math.round(baseBpm()*S.tempoPct/100);
   $("#tgMetro").setAttribute("aria-pressed",S.metro); $("#tgOther").setAttribute("aria-pressed",S.other); $("#tgSwing").setAttribute("aria-pressed",S.swing); $("#tgBand").setAttribute("aria-pressed",!!S.band); bandNote();
-  $("#startBtn").innerHTML= S.running? '<svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>Stop' : '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9.5-5.5z" fill="currentColor"/></svg>'+(S.mode==="play" ? (S.mine?"Play along":"Start (count-in)") : S.mode==="learn" ? (S.learnPlan&&S.learnPos&&S.learnPlan.units[S.learnPos.u].sections[S.learnPos.i]?"Start section":S.learnPlan&&S.learnPlan.multi?"Start whole key":"Start whole piece") : "Start practice");
+  $("#startBtn").innerHTML= S.running? '<svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>Stop' : '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9.5-5.5z" fill="currentColor"/></svg>'+(S.mode==="play" ? (S.mine?"Play along":"Start (count-in)") : S.mode==="learn" ? (S.learnPlan&&S.learnPos&&!onSection()?`Start bars ${S.from}–${S.to}`:S.learnPlan&&S.learnPos&&S.learnPlan.units[S.learnPos.u].sections[S.learnPos.i]?"Start section":S.learnPlan&&S.learnPlan.multi?"Start whole key":"Start whole piece") : "Start practice");
   $("#startBtn").classList.toggle("stop",!!S.running); $("#startBtn").classList.toggle("primary",!S.running);
   const busy=!!S.running;
-  for(const el of $$(".deck button, .deck input")){ if(["startBtn","backBtn","fsBtn","tgKbd","optBtn"].includes(el.id)) continue; el.disabled=busy; }
+  for(const el of $$(".deck button, .deck input")){ if(["startBtn","backBtn","fsBtn","tgKbd","optBtn","tgLoop"].includes(el.id)) continue; el.disabled=busy; }
   if(!busy){ $$("[data-hands]").forEach(b=>b.disabled= b.dataset.hands!=="B" && !S.score.hands.includes(b.dataset.hands)); $("#tgOther").disabled=S.hands==="B"; }
   if(!busy) $("#tgMine").disabled=S.mode==="practice";
-  if(S.mode==="learn") for(const id of ["#barFrom","#barTo"]) $(id).disabled=true; // Learn sets the bars; tempo is yours (the medal needs at least the level's tempo)
   $("#tgMine").setAttribute("aria-pressed",S.mine);
   $("#tgKbd").setAttribute("aria-pressed",!!S.settings.showKbd); $("#tgKbd").disabled=false; $("#kbdWrap").hidden=!S.settings.showKbd;
   if(!busy) $("#tgBand").disabled=S.mode==="practice";
   const on=[S.metro,S.mine&&S.mode!=="practice",S.other&&S.hands!=="B",S.swing,!!S.settings.showKbd,S.band&&S.mode!=="practice"].filter(Boolean).length; $("#optCount").textContent=on||"";
-  $("#barsGroup").hidden=S.mode==="learn"; $("#tgLoop").setAttribute("aria-pressed",!!S.loop); if(S.mode!=="learn") syncSecSel();
+  $("#secSel").hidden=S.mode==="learn"; $("#tgLoop").setAttribute("aria-pressed",!!S.loop); if(S.mode!=="learn") syncSecSel();
 }
 function persistPieceSettings(){ const p=S.cur; p.settings={...p.settings,hands:S.hands,tempoPct:S.tempoPct,swing:S.swing,band:!!S.band}; savePiece(p); }
 $$("[data-mode]").forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
@@ -2327,7 +2333,7 @@ function bandNote(){ const el=$("#bandNote"); if(!el) return; if(!S.band||!S.sco
     info.from==="score"?`Following the ${info.chords.length} chord symbols in the score.`:"No chord symbols in this score: following chords worked out from your notes."; }
 Band.onstatus=()=>{ bandNote(); if(Band.status==="ready"&&S.band&&!$("#viewPlayer").hidden) toast("The band is ready"); };
 $("#barFrom").onchange=$("#barTo").onchange=()=>{ const n=S.score.measures.length; let a=clamp(parseInt($("#barFrom").value)||1,1,n), b=clamp(parseInt($("#barTo").value)||n,1,n); if(b<a) b=a; setBars(a,b); };
-function setBars(a,b){ S.from=a; S.to=b; $("#barFrom").value=a; $("#barTo").value=b; syncSecSel(); saveRange(); if(View.ok) View.goQ(S.score.measures[a-1].q); applyDim(); }
+function setBars(a,b){ S.from=a; S.to=b; $("#barFrom").value=a; $("#barTo").value=b; syncSecSel(); saveRange(); if(View.ok) View.goQ(S.score.measures[a-1].q); applyDim(); if(S.mode==="learn") syncControls(); }
 function saveRange(){ const p=S.cur; if(!p||S.mode==="learn") return; const n=S.score.measures.length; p.settings={...p.settings,range:S.from===1&&S.to===n?null:[S.from,S.to]}; savePiece(p); }
 /* the section picker: the same sections Learn uses (yours, if you set them), plus the whole piece */
 function secOptions(){ const n=S.score.measures.length, out=[{a:1,b:n,label:"Whole piece"}];
@@ -2339,7 +2345,15 @@ function secOptions(){ const n=S.score.measures.length, out=[{a:1,b:n,label:"Who
 function fillSecSel(){ const sel=$("#secSel"); S.secOpts=secOptions(); sel.innerHTML=S.secOpts.map((o,i)=>`<option value="${i}">${esc(o.label)}</option>`).join("")+`<option value="c">Custom bars</option>`; syncSecSel(); }
 function syncSecSel(){ const sel=$("#secSel"); if(!S.secOpts) return; const i=S.secOpts.findIndex(o=>o.a===S.from&&o.b===S.to); sel.value=i>=0?String(i):"c"; }
 $("#secSel").onchange=()=>{ const v=$("#secSel").value; if(v==="c"){ $("#barFrom").focus(); return; } const o=S.secOpts[+v]; if(o) setBars(o.a,o.b); };
-$("#tgLoop").onclick=()=>{ S.loop=!S.loop; const p=S.cur; p.settings={...p.settings,loop:S.loop}; savePiece(p); syncControls(); };
+$("#tgLoop").onclick=()=>{ S.loop=!S.loop; const p=S.cur; p.settings={...p.settings,loop:S.loop}; savePiece(p); syncControls(); tapped=0;
+  if(S.running){ if(!S.loop&&S.running.unloop) S.running.unloop(); if($("#lapStat")) $("#lapStat").hidden=!S.loop; toast(S.loop?"Looping":"Stopping at the end of this lap"); }
+  else if(S.loop) toast("Loop is on. Tap a bar in the score to loop it, then another to loop up to there."); };
+/* with Loop on, tap the score to choose the bars: one tap is a single bar, a second tap stretches the loop to that bar */
+let tapped=0;
+$("#osmd").addEventListener("click",e=>{ if(!S.loop||S.running||!View.ok||!S.score||S.score.measures.length<2) return; let boxes; try{ boxes=View.measureBoxes(); }catch(err){} if(!boxes) return;
+  const h=$("#osmd").getBoundingClientRect(), x=e.clientX-h.left, y=e.clientY-h.top; let bar=0; for(const [m,b] of boxes) if(x>=b.x&&x<b.x+b.w&&y>=b.y-10&&y<=b.y+b.h+10) bar=m+1; if(!bar) return;
+  if(tapped&&S.from===tapped&&S.to===tapped&&bar!==tapped){ setBars(Math.min(bar,tapped),Math.max(bar,tapped)); tapped=0; } else { setBars(bar,bar); tapped=bar; }
+  syncControls(); toast(S.from===S.to?`Looping bar ${S.from}`:`Looping bars ${S.from}–${S.to}`); });
 $("#zoomIn").onclick=()=>{ View.zoom=clamp(+(View.zoom+.1).toFixed(2),.5,2); View.rerender(); };
 $("#zoomOut").onclick=()=>{ View.zoom=clamp(+(View.zoom-.1).toFixed(2),.5,2); View.rerender(); };
 $("#backBtn").onclick=()=>{ stopRun(); setFocus(false); showView("library"); renderLibrary(); };
@@ -2428,12 +2442,18 @@ function playbackNotes(qs,qe,which){ // which: "mine" | "other"
 
 /* status strip */
 function idleStrip(){ const st=$("#strip"); st.innerHTML=""; st.hidden=true; }
+const LAPSTAT=`<div class="stat" id="lapStat" hidden><b class="num" id="sLap">1</b><span id="sLapS">Lap</span></div>`;
+/* looping: the lap you're on, and how the last one went */
+const looping=()=>!!(S.loop&&S.cur&&!S.cur.sr);
+function showLap(n,last){ const el=$("#lapStat"); if(!el) return; el.hidden=!(looping()||n>1); $("#sLap").textContent=n; if(last!=null) $("#sLapS").textContent=`Lap · last ${last}%`; }
+/* a loop is one entry in the history, with its best lap, however many times it goes round */
+function loopSummary(laps){ const best=laps.reduce((b,a)=>a.score>b.score||(a.score===b.score&&(a.secs||1e9)<(b.secs||1e9))?a:b); return {...best,laps:laps.length}; }
 function liveStrip(kind){
   $("#strip").hidden=false; $("#strip").innerHTML= kind==="play"
     ? `<div class="stat good"><b class="num" id="sHit">0</b><span>Correct</span></div><div class="stat bad"><b class="num" id="sMiss">0</b><span>Missed</span></div><div class="stat warn"><b class="num" id="sExtra">0</b><span>Wrong</span></div>
-       <div class="timing" title="Last note: early ← → late"><small style="left:0">early</small><small style="right:0">late</small><i id="sTiming"></i></div><div class="progress"><i id="sProg"></i></div><div class="stat"><b class="num" id="sBar">1</b><span>Bar</span></div>`
+       <div class="timing" title="Last note: early ← → late"><small style="left:0">early</small><small style="right:0">late</small><i id="sTiming"></i></div>${LAPSTAT}<div class="progress"><i id="sProg"></i></div><div class="stat"><b class="num" id="sBar">1</b><span>Bar</span></div>`
     : kind==="listen" ? `<div class="note">Listening…</div><div class="progress"><i id="sProg"></i></div><div class="stat"><b class="num" id="sBar">1</b><span>Bar</span></div>`
-    : `<div class="stat good"><b class="num" id="sStep">0</b><span>Steps done</span></div><div class="stat warn"><b class="num" id="sWrong">0</b><span>Wrong notes</span></div><div class="progress"><i id="sProg"></i></div><div class="stat"><b class="num" id="sBar">1</b><span>Bar</span></div><div class="note" id="sNeed"></div>`;
+    : `<div class="stat good"><b class="num" id="sStep">0</b><span>Steps done</span></div><div class="stat warn"><b class="num" id="sWrong">0</b><span>Wrong notes</span></div>${LAPSTAT}<div class="progress"><i id="sProg"></i></div><div class="stat"><b class="num" id="sBar">1</b><span>Bar</span></div><div class="note" id="sNeed"></div>`;
 }
 function barAtQ(q){ const ms=S.score.measures; let i=0; while(i+1<ms.length&&ms[i+1].q<=q+1e-6) i++; return i+1; }
 const PC=["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"]; const noteName=m=>PC[m%12]+(Math.floor(m/12)-1);
@@ -2455,19 +2475,45 @@ function startPractice(){
   // the main note always moves you on. A grace note you skipped only costs the "first try" (and not even that if they're set to optional)
   const steps=[]; for(const n of all){ const k=n.q.toFixed(4), last=steps[steps.length-1]; const st=last&&last.key===k?last:(steps.push({key:k,q:n.q,notes:[],graces:[]}),steps[steps.length-1]); (n.grace?st.graces:st.notes).push(n); }
   for(const st of steps) if(!st.notes.length){ st.notes=st.graces; st.graces=[]; } // grace notes leading into a rest
+  // tied notes: the key has to be still down where the note is written again. If something else is played there it's checked with that step;
+  // if not, it gets a step of its own that waits, at the tempo, while you hold
+  for(const n of all) for(const t of tiesOf(n,qe)){ const k=t.q.toFixed(4); let st=steps.find(x=>x.key===k); if(!st) steps.push(st={key:k,q:t.q,notes:[],graces:[]}); (st.holds||(st.holds=[])).push({n,q:t.q}); }
+  steps.sort((a,b)=>a.q-b.q);
   const others=playbackNotes(qs,qe,"other"), clk=makeRunClock();
   View.clearColors(); liveStrip("practice");
-  let i=0, wrong=0, firstTry=0, stepWrong=false, pressed=new Set(), gLeft=[], late=null; const t0=Date.now(); const impLim=improvLimits(); const cmpBars=compSet(), cmpSplit=new Map([...cmpBars].map(m=>[m,compSplit(m)]));
+  let i=0, wrong=0, firstTry=0, stepWrong=false, pressed=new Set(), gLeft=[], late=null, holdT=0, holdAt=0, holdSecs=0, holds=[]; const laps=[]; let t0=Date.now(); const impLim=improvLimits(); const cmpBars=compSet(), cmpSplit=new Map([...cmpBars].map(m=>[m,compSplit(m)]));
   const show=()=>{ const st=steps[i]; View.goQ(st.q); $("#sStep").textContent=i; $("#sWrong").textContent=wrong; $("#sProg").style.width=(100*i/steps.length)+"%"; $("#sBar").textContent=barAtQ(st.q);
-    gLeft=st.graces.slice(); need(); };
+    gLeft=st.graces.slice(); need(); clearTimeout(holdT);
+    if(!st.notes.length){ holds=st.holds.slice(); if(letGo(false)) return complete(); holdAt=performance.now(); holdSecs=Math.max(.15,i?clk.sec(st.q)-clk.sec(steps[i-1].q):0); holdT=setTimeout(complete,holdSecs*1000); } };
+  // still down (or caught by the pedal). If the other hand needs the same key in between, nobody could hold it, so it passes
+  const heldOk=h=>MidiIn.holds(h.n.midi)||all.some(x=>x!==h.n&&x.midi===h.n.midi&&x.q>h.n.q+1e-6&&x.q<=h.q+1e-6);
+  const mark=(h,good)=>{ View.color(h.q,h.n.midi,good?OK:"#D93F36"); if(!good) stepWrong=true; };
+  const settle=st=>{ for(const h of st.notes.length?st.holds||[]:holds) mark(h,heldOk(h)); holds=[]; };
+  // in a holding step: judge the notes you've just let go of (near the end is fine) and say whether any are left to wait for
+  const letGo=ok=>{ holds=holds.filter(h=>heldOk(h)||(mark(h,ok),false)); return !holds.length; };
   const need=()=>{ const st=steps[i], main=st.notes.map(n=>noteName(n.midi)).join(" + ");
-    $("#sNeed").textContent="Next: "+(gLeft.length?gLeft.map(n=>noteName(n.midi)).join(" → ")+" (grace) → ":"")+main; Kbd.expect(gLeft.length?gLeft.filter(n=>n.grace.i===gLeft[0].grace.i).map(n=>n.midi):st.notes.map(n=>n.midi)); };
+    const hold=[...new Set((st.holds||[]).map(h=>noteName(h.n.midi)))].join(" + ");
+    if(!st.notes.length){ $("#sNeed").textContent="Keep holding "+hold; Kbd.expect(st.holds.map(h=>h.n.midi)); return; }
+    $("#sNeed").textContent="Next: "+(gLeft.length?gLeft.map(n=>noteName(n.midi)).join(" → ")+" (grace) → ":"")+main+(hold?` (keep holding ${hold})`:""); Kbd.expect(gLeft.length?gLeft.filter(n=>n.grace.i===gLeft[0].grace.i).map(n=>n.midi):st.notes.map(n=>n.midi)); };
   const playOthers=(fromQ,toQ)=>{ if(!S.other||!others.length||!Audio.ctx) return; const now=Audio.ctx.currentTime+.02, base=clk.sec(fromQ);
     for(const o of others) if(o.q>=fromQ-1e-6&&o.q<toQ-1e-6){ const nt=noteTime(o,clk); const at=Math.max(0,nt.t-base); Audio.tone(o.midi,now+at,nt.d,o.vel??.72); Kbd.auto(o.midi,at+.02,nt.d); } };
   // a chord counts only when all its notes are held down together: a struck note shows pale green while held,
   // goes back to black if you let go before the rest of the chord is down, and everything turns green when it's complete
   const HELD="#8CCFAE", OK="#14935A";
-  const onMidi=e=>{ const st=steps[i]; if(!st) return;
+  const complete=()=>{ const st=steps[i]; clearTimeout(holdT); settle(st);
+    if(!stepWrong&&(optGr||!gLeft.length)) firstTry++;
+    late=gLeft.length?{q:st.q,midis:new Set(gLeft.map(n=>n.midi)),until:performance.now()+400,clean:!stepWrong&&!optGr}:null;
+    const nextQ= i+1<steps.length?steps[i+1].q:qe; playOthers(st.q,nextQ);
+    i++; pressed=new Set(); stepWrong=false; View.clearGhosts();
+    if(i<steps.length) show(); else if(looping()) nextLap(); else finishPractice(); };
+  const lapScore=()=>({score:Math.round(100*firstTry/steps.length),wrong,secs:Math.round((Date.now()-t0)/1000)});
+  // looping: straight on to the first note again, as if the bars were joined together
+  const nextLap=()=>{ const l=lapScore(); laps.push(l); i=0; wrong=0; firstTry=0; late=null; t0=Date.now(); View.clearColors(); showLap(laps.length+1,l.score); show(); };
+  const saveLaps=()=>{ if(laps.length) recordAttempt({date:Date.now(),mode:"practice",hands:S.hands,tempoPct:S.tempoPct,full,from:S.from,to:S.to,...loopSummary(laps)}); };
+  const onMidi=e=>{ let st=steps[i]; if(!st) return;
+    if(!st.notes.length){ // holding a tied note, nothing to play
+      if(!e.on){ if(letGo(performance.now()-holdAt>=holdSecs*700)) complete(); return; }
+      complete(); st=steps[i]; if(!S.running||!st||!st.notes.length) return; } // you went on to the next note: that's fine as long as it was still down
     if(!e.on){ if(pressed.has(e.midi)&&st.notes.length>1){ pressed.delete(e.midi); View.color(st.q,e.midi,""); } return; }
     const gi=gLeft.findIndex(n=>n.midi===e.midi);
     const inOrder=gi===0&&gLeft.length===st.graces.filter(n=>n.grace.i>=gLeft[0].grace.i).length; // same key as the main note: only a grace note if it comes in its written place
@@ -2480,33 +2526,30 @@ function startPractice(){
     else { wrong++; stepWrong=true; Kbd.pulse(e.midi,"bad",400); { const gd=View.ghost(st.q,e.midi,st.notes.reduce((b,n)=>Math.abs(n.midi-e.midi)<Math.abs(b.midi-e.midi)?n:b).hand); if(gd) setTimeout(()=>{ gd.classList.add("out"); setTimeout(()=>gd.remove(),260); },650); } $("#sWrong").textContent=wrong; const s=$("#strip"); s.classList.remove("flash"); void s.offsetWidth; s.classList.add("flash"); }
     if(st.notes.every(n=>pressed.has(n.midi))){
       if(st.notes.length>1) for(const n of st.notes) View.color(st.q,n.midi,OK);
-      if(!stepWrong&&(optGr||!gLeft.length)) firstTry++;
-      late=gLeft.length?{q:st.q,midis:new Set(gLeft.map(n=>n.midi)),until:performance.now()+400,clean:!stepWrong&&!optGr}:null;
-      const nextQ= i+1<steps.length?steps[i+1].q:qe; playOthers(st.q,nextQ);
-      i++; pressed=new Set(); stepWrong=false; View.clearGhosts();
-      if(i>=steps.length){ finishPractice(); return; } show(); } };
+      complete(); } };
   const finishPractice=()=>{ const score=Math.round(100*firstTry/steps.length);
     const att={date:Date.now(),mode:"practice",score,hands:S.hands,tempoPct:S.tempoPct,full,from:S.from,to:S.to,wrong,secs:Math.round((Date.now()-t0)/1000)};
     // your best earlier Practice run over the same bars with the same hands
+    if(S.running) S.running.finished=true; stopRun(); // (a loop's earlier laps are saved here)
     const prevs=(S.cur.attempts||[]).filter(a=>a.mode==="practice"&&a.from===att.from&&a.to===att.to&&a.hands===att.hands);
     const best=prevs.length?prevs.reduce((b,a)=>a.score>b.score||(a.score===b.score&&(a.secs||1e9)<(b.secs||1e9))?a:b):null;
     const newBest=best&&(score>best.score||(score===best.score&&att.secs<(best.secs||1e9)));
-    recordAttempt(att); const r=S.running; if(r){ r.finished=true; } stopRun();
-    if(S.loop&&!S.cur.sr){ toast(`${score}% · ${wrong} wrong · going round again`); View.clearColors(); loopAgain(startPractice); return; }
+    recordAttempt(att); const tries=prevs.reduce((n,a)=>n+(a.laps||1),1);
     if(srFinish(score,"pace",`<div class="grid num"><div><b>${firstTry}</b><span>Right first time</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>`)){ View.clearColors(); return; }
     const bestHtml=!best?`<div class="pbest first">First run of these bars</div>`:newBest?`<div class="pbest up">New best! <span>was ${best.score}%${best.secs?` · ${fmtSecs(best.secs)}`:""}</span></div>`:`<div class="pbest">Your best <b class="num">${best.score}%</b>${best.secs?` <span>· ${fmtSecs(best.secs)}</span>`:""}</div>`;
     sheet(`<div class="result"><h2>Practice complete</h2><div class="scorerow"><div class="score num">${score}%</div>${bestHtml}</div><p class="note">of steps played right first time</p>
-      <div class="grid num"><div><b>${prevs.length+1}</b><span>${prevs.length?"Attempts":"Attempt"}</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>
+      <div class="grid num"><div><b>${tries}</b><span>${tries>1?"Attempts":"Attempt"}</span></div><div><b>${wrong}</b><span>Wrong notes</span></div><div><b>${fmtSecs(att.secs)}</b><span>Time</span></div></div>
       ${medalTimesHTML(att.secs)}
       <div class="row" style="justify-content:center"><button class="btn" data-close>Close</button><button class="btn primary" id="again">Practise again</button><button class="btn" id="toPlay">${isSong(S.cur)?"Try Play mode":"Go to Learn"}</button></div></div>`);
     $("#again").onclick=()=>{ closeSheet(); startPractice(); }; $("#toPlay").onclick=()=>{ closeSheet(); setMode(isSong(S.cur)?"play":"learn"); };
     View.clearColors(); };
   MidiIn.listeners.add(onMidi);
-  S.srStarted=Date.now(); S.running={kind:"practice",startedAt:Date.now(),stop(){ MidiIn.listeners.delete(onMidi); }};
-  holdWake(); syncControls(); show();
+  S.srStarted=Date.now(); S.running={kind:"practice",startedAt:Date.now(),stop(){ clearTimeout(holdT); MidiIn.listeners.delete(onMidi); saveLaps(); if(!this.finished) tellLaps(laps); }};
+  holdWake(); syncControls(); showLap(1); show();
 }
-/* Loop: start the same bars again after a short breath, unless you've pressed Stop, left, or opened a card meanwhile */
-function loopAgain(fn){ const p=S.cur, m=S.mode; setTimeout(()=>{ if(S.running||S.cur!==p||S.mode!==m||!S.loop||$("#viewPlayer").hidden||!$("#scrim").hidden) return; fn(); },700); }
+function tellLaps(laps){ if(laps.length) toast(`${laps.length} lap${laps.length>1?"s":""} · best ${Math.max(...laps.map(l=>l.score))}%`); }
+/* where a tied note is written again inside these bars (not in bars you're improvising or comping in) */
+function tiesOf(n,qe){ if(!n.ties) return []; const free=n.hand==="R"?improvSet():compSet(); return n.ties.filter(t=>t.q<qe-1e-6&&!free.has(t.m)); }
 /* how long these bars take at each Learn medal's tempo – a pace to aim for in Practice */
 function medalTimesHTML(secs){ try{ const {qs,qe}=range();
     const t=LEVELS.map((L,l)=>{ const sc=S.score, bpm=S.cur.settings&&S.cur.settings.bpm;
@@ -2549,76 +2592,103 @@ function timedRun(kind,opts){
   const rel=q=>clk.sec(q)-base;
   const endRel=rel(qe);
   View.clearColors(); View.goQ(qs); liveStrip(kind);
-  const ev=[];
-  for(let b=0;b<countBeats;b++){ const t=tStart-(countBeats-b)*beatSec; ev.push({t,fn:tt=>Audio.click(tt,b%m0.beats===0)}); ev.push({t:t-.05,fn:()=>showCount(m0.beats-(b%m0.beats),t)}); }
-  ev.push({t:tStart-.05,fn:()=>setTimeout(()=>$("#countIn").hidden=true,(tStart-Audio.ctx.currentTime)*1000)});
-  if(S.metro||kind==="listen"){ if(S.metro) for(let i=S.from-1;i<S.to;i++){ const m=S.score.measures[i]; const bq=4/m.bt; for(let b=0;b<m.beats;b++){ const q=m.q+b*bq; if(q>=qe-1e-6) break; if(S.settings.metroBeats==="24"&&m.beats===4&&b%2===0) continue; ev.push({t:tStart+rel(q),fn:tt=>Audio.click(tt,S.settings.metroBeats==="24"?false:b===0)}); } } }
-  if(S.band&&Band.status==="ready"&&kind!=="practice"){ const endOfPiece=qe>=S.score.totalQ-1e-6; for(const e of bandEvents(qs,qe,clk,endOfPiece)) ev.push({t:tStart+e.t-base,fn:e.fn}); }
-  else if(S.band&&Band.status!=="ready"){ toast(Band.status==="failed"?"The band couldn't load. Check your connection.":"The band is still loading. It joins on the next run."); Band.load(); }
+  // The music is built one lap at a time. Without Loop there is just one; with Loop the next lap is added before this one ends,
+  // on the same clock, so the bars join up with no gap and no count-in.
+  const loops=()=>kind==="play"&&looping(); const optGr=S.settings.graces==="optional"; const win=clamp(.28*beatSec*(m0.bt===8?2:1),.09,.2);
   const guided=kind==="play"&&S.mine; const mine=guided?playbackNotes(qs,qe,"mine"):[]; const mineSet=new Set(mine);
   const accomp= (S.other?playbackNotes(qs,qe,"other"):[]).concat(mine);
-  for(const n of accomp){ const nt=noteTime(n,clk), d=nt.d; const v=n.vel??(n.grace?.55:mineSet.has(n)?.6:.72); ev.push({t:tStart+nt.t-base,fn:tt=>{ Audio.tone(n.midi,tt,d,v); Kbd.auto(n.midi,tt-Audio.ctx.currentTime,d); }}); }
+  if(S.band&&Band.status!=="ready"){ toast(Band.status==="failed"?"The band couldn't load. Check your connection.":"The band is still loading. It joins on the next run."); Band.load(); }
+  let exp=[], ties=[], tolerated=[], cmpWins=[], impWins=[], built=0, lap=0, closed=0, mi=0; const LP=[], laps=[]; // LP: running tallies per lap, laps: finished laps
+  const stat=k=>LP[k]||(LP[k]={hits:0,misses:0,extras:0,errs:[],early:[]});
+  const lapAt=t=>clamp(Math.floor(t/endRel),lap,Math.max(lap,built-1));
+  function buildLap(){ const k=built++, off=k*endRel, T0=tStart+off, ev=[];
+    if(S.metro) for(let i=S.from-1;i<S.to;i++){ const m=S.score.measures[i]; const bq=4/m.bt; for(let b=0;b<m.beats;b++){ const q=m.q+b*bq; if(q>=qe-1e-6||q>=m.q+m.len-1e-6) break; if(S.settings.metroBeats==="24"&&m.beats===4&&b%2===0) continue; ev.push({t:T0+rel(q),fn:tt=>Audio.click(tt,S.settings.metroBeats==="24"?false:b===0)}); } }
+    if(S.band&&Band.status==="ready"){ const endOfPiece=qe>=S.score.totalQ-1e-6&&!loops(); for(const e of bandEvents(qs,qe,clk,endOfPiece)) ev.push({t:T0+e.t-base,fn:e.fn}); }
+    for(const n of accomp){ const nt=noteTime(n,clk), d=nt.d; const v=n.vel??(n.grace?.55:mineSet.has(n)?.6:.72); ev.push({t:T0+nt.t-base,fn:tt=>{ Audio.tone(n.midi,tt,d,v); Kbd.auto(n.midi,tt-Audio.ctx.currentTime,d); }}); }
+    if(kind!=="play") return ev;
+    for(const n of notes){ const t=noteTime(n,clk).t-base+off; if(optGr&&n.grace){ tolerated.push({midi:n.midi,t}); continue; }
+      const x={n,t,lap:k,hit:false,missed:false}; exp.push(x); for(const w of tiesOf(n,qe)) ties.push({x,lap:k,q:w.q,t:rel(w.q)+off}); }
+    exp.sort((a,b)=>a.t-b.t);
+    if(S.hands!=="R"){ const cb=compSet(); const cs=(S.score.chords||[]);
+      for(const m of cb){ const M=S.score.measures[m]; if(!M||M.q+M.len<=qs+1e-6||M.q>=qe-1e-6) continue; const sp=compSplit(m);
+        const a0=Math.max(M.q,qs), b0=Math.min(M.q+M.len,qe); const cuts=[a0,...cs.filter(c=>c.q>a0+1e-6&&c.q<b0-1e-6).map(c=>c.q),b0];
+        for(let z=0;z+1<cuts.length;z++){ const c=chordAtQ(cuts[z]); if(!c) continue; cmpWins.push({lap:k,q:cuts[z],a:rel(cuts[z])-win+off,b:rel(cuts[z+1])+win+off,sp,pcs:chordPCs(c.sym),hit:false}); } } }
+    for(const [m,mx] of improvLimits()){ const M=S.score.measures[m]; if(!M||M.q+M.len<=qs+1e-6||M.q>=qe-1e-6) continue; impWins.push({a:rel(Math.max(M.q,qs))-win+off,b:rel(Math.min(M.q+M.len,qe))+win+off,mx}); }
+    return ev; }
+  const ev=buildLap();
+  for(let b=0;b<countBeats;b++){ const t=tStart-(countBeats-b)*beatSec; ev.push({t,fn:tt=>Audio.click(tt,b%m0.beats===0)}); ev.push({t:t-.05,fn:()=>showCount(m0.beats-(b%m0.beats),t)}); }
+  ev.push({t:tStart-.05,fn:()=>setTimeout(()=>$("#countIn").hidden=true,(tStart-Audio.ctx.currentTime)*1000)});
   const sched=Scheduler(ev);
-  const optGr=S.settings.graces==="optional";
-  const exp=kind==="play"?notes.filter(n=>!(optGr&&n.grace)).map(n=>({n,t:noteTime(n,clk).t-base,hit:false,missed:false})):[];
-  exp.sort((a,b)=>a.t-b.t);
-  const tolerated=kind==="play"&&optGr?notes.filter(n=>n.grace).map(n=>({midi:n.midi,t:noteTime(n,clk).t-base})):[];
-  const win=clamp(.28*beatSec*(m0.bt===8?2:1),.09,.2);
-  let hits=0,misses=0,extras=0,early=0,errs=[]; let mi=0;
-  const cmpWins=[]; if(kind==="play"&&S.hands!=="R"){ const cb=compSet(); const cs=(S.score.chords||[]);
-    for(const m of cb){ const M=S.score.measures[m]; if(!M||M.q+M.len<=qs+1e-6||M.q>=qe-1e-6) continue; const sp=compSplit(m);
-      const a0=Math.max(M.q,qs), b0=Math.min(M.q+M.len,qe); const cuts=[a0,...cs.filter(c=>c.q>a0+1e-6&&c.q<b0-1e-6).map(c=>c.q),b0];
-      for(let k=0;k+1<cuts.length;k++){ const c=chordAtQ(cuts[k]); if(!c) continue; cmpWins.push({q:cuts[k],a:rel(cuts[k])-win,b:rel(cuts[k+1])+win,sp,pcs:chordPCs(c.sym),hit:false}); } } }
-  const impWins=[]; if(kind==="play"){ const lim=improvLimits(); for(const [m,mx] of lim){ const M=S.score.measures[m]; if(!M||M.q+M.len<=qs+1e-6||M.q>=qe-1e-6) continue; impWins.push({a:rel(Math.max(M.q,qs))-win,b:rel(Math.min(M.q+M.len,qe))+win,mx}); } }
+  // colour a note, but only on the lap you can see: something hit a hair early for the next lap is painted when that lap starts
+  const paint=(k,q,midi,c)=>{ if(k===lap) View.color(q,midi,c); else if(k>lap) stat(k).early.push([q,midi,c]); };
+  const tally=()=>{ const s=stat(lap); $("#sHit").textContent=s.hits; $("#sMiss").textContent=s.misses; $("#sExtra").textContent=s.extras; };
+  // tied notes: green only if the key is still down (or caught by the pedal) when the note is written again
+  const needed=(x,to)=>exp.some(y=>y!==x&&y.n.midi===x.n.midi&&y.t>x.t+.03&&y.t<to); // the other hand needs this key back
+  const tieDone=(w,ok)=>{ w.done=true; const s=stat(w.lap); if(ok){ s.hits++; } else { s.misses++; } paint(w.lap,w.q,w.x.n.midi,ok?"#14935A":"#D93F36"); tally(); };
+  const checkTies=(t,released)=>{ for(const w of ties){ if(w.done||w.t>t+win+.05&&!released) continue; const x=w.x;
+      if(x.missed){ w.done=w.gone=true; paint(w.lap,w.q,x.n.midi,"#D93F36"); continue; } // the note itself was missed: that's one mistake, not two
+      if(!x.hit) continue; const held=MidiIn.holds(x.n.midi)||needed(x,w.t+.03);
+      if(released){ if(!held) tieDone(w,w.t<=t+Math.min(win,.4*(w.t-x.t))); } else if(w.t<=t) tieDone(w,held); }
+    if(ties.length>400) ties=ties.filter(w=>!w.done||w.lap>=closed); };
   // held length: a right note let go well before its written end (less than half of it) turns orange.
   // Only quarter notes or longer, not staccato: short notes and loose swing release are left alone.
   const holding=new Map(), CUT="#E8890C";
   const onMidi=e=>{ const t=e.t-S.settings.latency/1000-perfStart;
-    if(!e.on){ const x=holding.get(e.midi); holding.delete(e.midi);
-      if(x&&!x.n.grace&&!x.n.stac&&x.n.dq>=1-1e-6){ const d=noteTime(x.n,clk).d; const again=exp.some(y=>y!==x&&y.n.midi===e.midi&&y.t>x.t+.03&&y.t<x.t+d-.03); // the other hand needs this key back
-        if(t-x.on<.5*d&&!again){ x.short=true; View.color(x.n.q,x.n.midi,CUT); } }
-      return; }
+    if(!e.on){ const x=holding.get(e.midi); holding.delete(e.midi); const own=x&&(x.n.ties?x.n.dq0:x.n.dq);
+      if(x&&!x.n.grace&&!x.n.stac&&own>=1-1e-6&&!(x.n.ties&&MidiIn.holds(e.midi))){ const d=clk.sec(x.n.q+own)-clk.sec(x.n.q);
+        if(t-x.on<.5*d&&!needed(x,x.t+d-.03)){ x.short=true; paint(x.lap,x.n.q,x.n.midi,CUT); } }
+      checkTies(t,true); return; }
     // grace notes: anything from a little before the crush up to the main note's window counts
-    let best=null,bd=1e9; for(const x of exp){ if(x.hit||x.missed||x.n.midi!==e.midi) continue; const d=t-x.t; const lo=x.n.grace?-(win+.25):-win;
+    let best=null,bd=1e9; for(let j=mi;j<exp.length;j++){ const x=exp[j]; if(x.hit||x.missed||x.n.midi!==e.midi) continue; const d=t-x.t; const lo=x.n.grace?-(win+.25):-win;
       if(d>=lo&&d<=win&&Math.abs(d)<bd){best=x;bd=Math.abs(d);} if(x.t>t+win+.3) break; }
-    if(best){ best.hit=true; best.on=t; holding.set(e.midi,best); hits++;
+    if(best){ const s=stat(best.lap); best.hit=true; best.on=t; holding.set(e.midi,best); s.hits++;
       // the same key written for both hands (or two voices) at the same moment is one press: it counts for all of them
-      if(!best.n.grace) for(const x of exp){ if(x.t>best.t+.03) break; if(x!==best&&!x.hit&&!x.missed&&!x.n.grace&&x.n.midi===e.midi&&Math.abs(x.t-best.t)<=.03){ x.hit=true; x.on=t; hits++; if(x.n.dq>holding.get(e.midi).n.dq) holding.set(e.midi,x); } }
-      View.color(best.n.q,best.n.midi,"#14935A"); Kbd.pulse(e.midi,"ok"); $("#sHit").textContent=hits;
-      if(!best.n.grace){ errs.push(t-best.t); $("#sTiming").style.left=(54+clamp((t-best.t)/win,-1,1)*54)+"px"; } }
+      if(!best.n.grace) for(let j=mi;j<exp.length;j++){ const x=exp[j]; if(x.t>best.t+.03) break; if(x!==best&&!x.hit&&!x.missed&&!x.n.grace&&x.n.midi===e.midi&&Math.abs(x.t-best.t)<=.03){ x.hit=true; x.on=t; s.hits++; if(x.n.dq>holding.get(e.midi).n.dq) holding.set(e.midi,x); } }
+      paint(best.lap,best.n.q,best.n.midi,"#14935A"); Kbd.pulse(e.midi,"ok"); tally();
+      if(!best.n.grace){ s.errs.push(t-best.t); $("#sTiming").style.left=(54+clamp((t-best.t)/win,-1,1)*54)+"px"; } }
     else if(tolerated.some(g=>g.midi===e.midi&&t>=g.t-win-.25&&t<=g.t+win)){ Kbd.pulse(e.midi,"ok"); }
     else if(impWins.some(w=>t>=w.a&&t<=w.b&&e.midi>w.mx)){ Kbd.pulse(e.midi,"ok"); }
     else if(cmpWins.some(w=>t>=w.a&&t<=w.b&&e.midi<w.sp)){ const w=cmpWins.find(w=>t>=w.a&&t<=w.b&&e.midi<w.sp&&(!w.pcs||w.pcs.has(e.midi%12)));
-      if(w){ if(!w.hit){ w.hit=true; hits++; $("#sHit").textContent=hits; } Kbd.pulse(e.midi,"ok"); }
-      else { extras++; Kbd.pulse(e.midi,"bad",400); $("#sExtra").textContent=extras; if(t>=0) View.ghost(qAtRel(t),e.midi); } }
-    else if(t>-win){ extras++; Kbd.pulse(e.midi,"bad",400); $("#sExtra").textContent=extras; if(t>=0) View.ghost(qAtRel(t),e.midi); } };
+      if(w){ if(!w.hit){ w.hit=true; stat(w.lap).hits++; tally(); } Kbd.pulse(e.midi,"ok"); }
+      else { stat(lapAt(t)).extras++; Kbd.pulse(e.midi,"bad",400); tally(); if(t>=0) View.ghost(qAtRel(t-lap*endRel),e.midi); } }
+    else if(t>-win){ stat(lapAt(t)).extras++; Kbd.pulse(e.midi,"bad",400); tally(); if(t>=0) View.ghost(qAtRel(t-lap*endRel),e.midi); } };
   if(kind==="play") MidiIn.listeners.add(onMidi);
   window.__lastRun={perfStart,latency:S.settings.latency,exp:exp.map(x=>({t:x.t,midi:x.n.midi}))};
   let raf=0; let lastBar=-1, off=0;
+  // a lap is over once its last note can't be hit any more, which is just after the next lap has begun
+  const closeLap=()=>{ const s=stat(closed), k=closed++; s.misses+=cmpWins.filter(w=>w.lap===k&&!w.hit).length; if(guided&&!(s.hits+s.extras)) return;
+    const total=exp.filter(x=>x.lap===k).length+cmpWins.filter(w=>w.lap===k).length+ties.filter(w=>w.lap===k&&!w.gone).length;
+    s.score=Math.max(0,Math.round(100*(s.hits-.5*Math.min(s.extras,total))/total)); s.avg=s.errs.length?s.errs.reduce((a,b)=>a+b,0)/s.errs.length:0; return s; };
+  const lapDone=s=>{ if(!s) return; laps.push({score:s.score,hits:s.hits,misses:s.misses,extras:s.extras,avgMs:Math.round(s.avg*1000)}); showLap(lap+1,s.score);
+    if(opts.learn) learnResult({score:s.score,hits:s.hits,misses:s.misses,extras:s.extras,guided,quiet:true}); };
+  const wrap=()=>{ lap++; lastBar=-1; View.clearColors(); for(const c of stat(lap).early) View.color(...c); showLap(lap+1); tally(); };
+  const saveLaps=()=>{ if(!laps.length) return; const cell=opts.learn?{mode:"learn",cell:cellKeyAt(S.learnPos.u,S.learnPos.i,S.learnPos.lv)}:{mode:"play"};
+    recordAttempt({date:Date.now(),hands:S.hands,tempoPct:S.tempoPct,full,from:S.from,to:S.to,guided,...cell,...loopSummary(laps)}); };
   const tick=()=>{ const t=performance.now()/1000-perfStart;
     // the audio clock and the screen clock must agree; if they part for good, the sound was interrupted
     if(ctx!==Audio.ctx||ctx.state!=="running"||Math.abs(ctx.currentTime-tStart-t)>.25){ if(++off>12){ interruptRun(); return; } } else off=0;
+    if(loops()&&(built>lap+1||t<built*endRel-.1)) while(built*endRel<t+1.5) sched.add(buildLap()); // the next lap, in good time
+    if(loops()&&built>lap+1&&t>=(lap+1)*endRel) wrap();
+    const tl=t-lap*endRel;
     if(t>=0){ // cursor follows the music
-      const q=qAtRel(t); View.goQ(q); const bar=barAtQ(q); if(bar!==lastBar){ lastBar=bar; $("#sBar").textContent=bar; } $("#sProg").style.width=clamp(100*t/endRel,0,100)+"%"; }
+      const q=qAtRel(tl); View.goQ(q); const bar=barAtQ(q); if(bar!==lastBar){ lastBar=bar; $("#sBar").textContent=bar; } $("#sProg").style.width=clamp(100*tl/endRel,0,100)+"%"; }
     if(exp.length){ const up=[]; for(let j=mi;j<exp.length&&exp[j].t<t+.35;j++) if(!exp[j].hit&&exp[j].t>t-win) up.push(exp[j].n.midi); Kbd.expect(up); }
-    while(mi<exp.length&&exp[mi].t+win<t){ const x=exp[mi]; if(!x.hit&&!x.missed){ x.missed=true; misses++; View.color(x.n.q,x.n.midi,"#D93F36"); $("#sMiss").textContent=misses; } mi++; }
-    if(t>endRel+Math.max(win,.4)){ finish(); return; }
+    while(mi<exp.length&&exp[mi].t+win<t){ const x=exp[mi]; if(!x.hit&&!x.missed){ x.missed=true; stat(x.lap).misses++; paint(x.lap,x.n.q,x.n.midi,"#D93F36"); tally(); } mi++; }
+    if(ties.length) checkTies(t-S.settings.latency/1000,false);
+    while(closed<lap&&t>(closed+1)*endRel+win+.1) lapDone(closeLap());
+    if(tl>endRel+Math.max(win+.1,.4)){ finish(); return; }
     raf=requestAnimationFrame(tick); };
   const qList=[...new Set(S.score.notes.map(n=>n.q).concat(S.score.measures.map(m=>m.q)))].filter(q=>q>=qs-1e-6&&q<qe-1e-6).sort((a,b)=>a-b).map(q=>({q,t:rel(q)}));
   function qAtRel(t){ let lo=0,hi=qList.length-1,a=0; while(lo<=hi){ const m=(lo+hi)>>1; if(qList[m].t<=t+.03){a=m;lo=m+1;} else hi=m-1; } return qList[a].q; }
   const finish=()=>{ cancelAnimationFrame(raf); const r=S.running; if(r) r.finished=true; stopRun();
     if(kind!=="play"){ idleStrip(); return; }
-    if(guided&&S.loop){ loopAgain(startPlay); return; }
-    const cmpMiss=cmpWins.filter(w=>!w.hit).length; misses+=cmpMiss;
-    const total=exp.length+cmpWins.length; const score=Math.max(0,Math.round(100*(hits-.5*Math.min(extras,total))/total));
-    const avg=errs.length?errs.reduce((a,b)=>a+b,0)/errs.length:0;
-    if(guided&&hits+extras===0){ toast("Playback finished"); return; }
+    closed=lap; const last=closeLap(); if(!last){ toast("Playback finished"); return; }
+    const {score,avg,hits,misses,extras}=last;
     if(opts.learn){ learnResult({score,hits,misses,extras,guided}); return; }
     if(S.cur&&S.cur.sr&&!guided&&srFinish(score,"tempo",`<div class="grid num"><div><b>${hits}</b><span>Correct</span></div><div><b>${misses}</b><span>Missed</span></div><div><b>${extras}</b><span>Wrong</span></div><div><b>${S.tempoPct}%</b><span>Tempo</span></div></div>`)) return;
     const counts= full&&S.hands==="B"&&S.tempoPct>=100&&!guided; const stars=starsFor(score);
     const att={date:Date.now(),mode:"play",score,hands:S.hands,tempoPct:S.tempoPct,full,from:S.from,to:S.to,hits,misses,extras,avgMs:Math.round(avg*1000),guided};
     const prev=bestRun(S.cur); recordAttempt(att);
-    if(S.loop){ toast(`${score}% · ${misses} missed · ${extras} wrong · going round again`); loopAgain(startPlay); return; }
     const newBest= counts&&(!prev||score>prev.score);
     sheet(`<div class="result"><h2>${score>=S.settings.thresholds[2]?"Gold!":score>=S.settings.thresholds[0]?"Nice run":"Keep going"}</h2>
       ${stars===3?`<div class="bigmedal pop starburst">`:""}${starsHTML(stars).replace('class="stars"','class="stars big"')}${stars===3?"</div>":""}<div class="score num">${score}%</div>
@@ -2628,8 +2698,11 @@ function timedRun(kind,opts){
     $("#again").onclick=()=>{ closeSheet(); startPlay(); };
     const gn=$("#goNext"); if(gn) gn.onclick=()=>{ closeSheet(); $("#nextBtn").click(); };
   };
-  S.srStarted=Date.now(); S.running={kind,startedAt:Date.now(),stop(){ cancelAnimationFrame(raf); sched.stop(); MidiIn.listeners.delete(onMidi); if(!this.finished) Band.stopAll(); }};
-  holdWake(); syncControls(); raf=requestAnimationFrame(tick);
+  S.srStarted=Date.now(); S.running={kind,startedAt:Date.now(),
+    // Loop switched off mid-run: finish this lap and stop there
+    unloop(){ built=lap+1; sched.drop(tStart+built*endRel); exp=exp.filter(x=>x.lap<=lap); ties=ties.filter(w=>w.lap<=lap); cmpWins=cmpWins.filter(w=>w.lap<=lap); LP.length=Math.min(LP.length,built); },
+    stop(){ cancelAnimationFrame(raf); sched.stop(); MidiIn.listeners.delete(onMidi); saveLaps(); if(!this.finished){ Band.stopAll(); tellLaps(laps); } }};
+  holdWake(); syncControls(); showLap(1); raf=requestAnimationFrame(tick);
 }
 function showCount(n,t){ const el=$("#countIn"); const d=Math.max(0,(t-Audio.ctx.currentTime)*1000); setTimeout(()=>{ if(!S.running) return; el.hidden=false; el.textContent=n; },d); }
 async function recordAttempt(a){ const p=S.cur; p.attempts=(p.attempts||[]).concat(a).slice(-300); p.lastPlayed=a.date; p.plays=(p.plays||0)+1; await savePiece(p); }
@@ -2769,7 +2842,7 @@ function learnOpen(){ try{ return localStorage.getItem("pr-learn-open")==="1"; }
 function gotoUnit(u){ if(S.running) return; u=clamp(u,0,S.learnPlan.units.length-1); const c=S.learnCells.find(x=>x.u===u&&!earnedAt(x.key))||{u,i:0,lv:0}; selectLearn(c.u,c.i,c.lv); }
 function learnClick(e){ if(S.running) return; const pos=S.learnPos; const m=e.target.closest("[data-lv]"); if(m){ selectLearn(pos.u,+m.dataset.sec,+m.dataset.lv); return; }
   const t=e.target.closest(".ltitle"); if(t){ const i=+t.dataset.sec; const lv=LEVELS.findIndex((_,l)=>!earnedAt(cellKeyAt(pos.u,i,l))); selectLearn(pos.u,i,lv<0?0:lv); } }
-function learnResult({score,hits,misses,extras,guided}){
+function learnResult({score,hits,misses,extras,guided,quiet}){
   const p=S.cur, pos=S.learnPos, key=cellKeyAt(pos.u,pos.i,pos.lv), L=LEVELS[pos.lv], r=rangeOf(pos), unit=S.learnPlan.units[pos.u];
   const target=S.settings.learnTarget||100; const counts=!guided&&(S.hands==="B"||S.score.hands.length===1);
   p.learn=p.learn||{cells:{}}; const c=p.learn.cells[key]||{best:0,tries:0,earned:null};
@@ -2779,6 +2852,8 @@ function learnResult({score,hits,misses,extras,guided}){
   // a good run fast enough for a higher level earns that level's medal too
   const bonus=[]; if(ok&&score>=target) for(const l of learnLevelsAt(S.tempoPct)){ if(l===pos.lv) continue; const k2=cellKeyAt(pos.u,pos.i,l); const c2=p.learn.cells[k2]||{best:0,tries:0,earned:null};
     c2.best=Math.max(c2.best,score); if(!c2.earned){ c2.earned=Date.now(); bonus.push(l); } p.learn.cells[k2]=c2; } const {earned,total}=countCells(S.learnCells); p.learn.earned=earned; p.learn.total=total;
+  if(quiet){ if(!earnedNow&&!bonus.length) return; // looping: laps are saved together when you stop, medals straight away
+    savePiece(p); renderLearn(); const got=(earnedNow?[pos.lv]:[]).concat(bonus).map(l=>LEVELS[l].medal); toast(`${got.join(" and ")} medal${got.length>1?"s":""}!`); return; }
   recordAttempt({date:Date.now(),mode:"learn",score,hands:S.hands,tempoPct:S.tempoPct,full:r.from===1&&r.to===S.score.measures.length,from:S.from,to:S.to,hits,misses,extras,guided,cell:key});
   const secDone=LEVELS.every((_,l)=>earnedAt(cellKeyAt(pos.u,pos.i,l))), unitDone=S.learnPlan.multi&&unitDoneAt(pos.u), pieceDone=earned===total;
   const nxt=nextLearnTarget(); const nxtLabel=nxt?`${posLabel(nxt,nxt.u!==pos.u)} · ${LEVELS[nxt.lv].name}`:"";
@@ -2805,7 +2880,9 @@ function learnResult({score,hits,misses,extras,guided}){
   const nb=$("#lNext"); if(nb) nb.onclick=()=>go(nxt.u,nxt.i,nxt.lv);
   const sk=$("#lSkip"); if(sk) sk.onclick=()=>go(nxt.u,nxt.i,nxt.lv);
 }
-function startLearnRun(){ runTimed("play",{learn:true}); }
+function startLearnRun(){ runTimed("play",{learn:onSection()}); }
+/* are the bars still the chosen section's? With bars of your own there's no medal to win, just the score */
+function onSection(){ if(!S.learnPlan||!S.learnPos) return false; const r=rangeOf(S.learnPos); return r.from===S.from&&r.to===S.to; }
 function trophySVG(){ return `<svg viewBox="0 0 64 64" width="104" height="104" aria-hidden="true"><defs><linearGradient id="tg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE29A"/><stop offset="1" stop-color="#D3961F"/></linearGradient></defs>
   <path d="M18 8h28v12a14 14 0 0 1-28 0z" fill="url(#tg)"/><path d="M18 12H9a9 9 0 0 0 9 11M46 12h9a9 9 0 0 1-9 11" fill="none" stroke="#D3961F" stroke-width="3"/>
   <rect x="28" y="33" width="8" height="9" fill="#D3961F"/><rect x="20" y="42" width="24" height="6" rx="2" fill="url(#tg)"/><rect x="16" y="48" width="32" height="7" rx="2" fill="#5262E6"/>
