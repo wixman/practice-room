@@ -1107,66 +1107,75 @@ function Scheduler(events){ // events: {t (ctx time), fn}
     for (let n = lo; n <= hi; n++) if (((n % 12) + 12) % 12 === pc) { if (best == null || Math.abs(n - ref) < Math.abs(best - ref)) best = n; }
     return best == null ? lo + ((pc - lo) % 12 + 12) % 12 : best;
   }
-  function inScale(ch, n) { return ch.scale.includes(((n - ch.root) % 12 + 12) % 12); }
-  function stepFrom(ch, n, dir) { // next scale note from n in direction dir
-    for (let k = 1; k <= 3; k++) { const m = n + dir * k; if (inScale(ch, m)) return m; }
-    return n + dir * 2;
+  const pc12 = n => ((n % 12) + 12) % 12;
+  /* The notes a bass player would use over this chord, as pitch classes.
+     strong: root, 3rd, 5th (and the 7th of a minor or dominant chord); pass: scale notes to step through on the way.
+     A chord that belongs to the key takes its passing notes from the key, so the line agrees with the tune. */
+  function palette(ch, fifths) {
+    const at = iv => pc12(ch.root + iv), [, third, fifth, seventh] = ch.tones;
+    const tones = new Set(ch.tones.map(at)); tones.add(ch.bass);
+    const strong = new Map([[at(0), 0], [at(fifth), 0], [at(third), 0.1], [ch.bass, 0]]);
+    strong.set(at(seventh), ch.kind === "maj" && seventh === 11 ? 1.6 : 0.5);
+    const pass = new Map(), scale = ch.scale.map(at).filter(p => !strong.has(p));
+    const key = fifths == null ? null : new Set([0, 2, 4, 5, 7, 9, 11].map(x => pc12(x + fifths * 7)));
+    if (key && [...tones].every(p => key.has(p))) { for (const p of key) if (!strong.has(p) && p !== at(1)) pass.set(p, 0.35); } // no flat 9ths
+    else if (key && key.has(ch.root)) { for (const p of scale) if (key.has(p)) pass.set(p, 0.35); } // a borrowed chord: only what both share
+    else for (const p of scale) if (p !== at(1)) pass.set(p, 0.45);
+    return { strong, pass };
   }
-  function chordTone(ch, n, dir) {
-    for (let k = 1; k <= 7; k++) { const m = n + dir * k; if (ch.tones.includes(((m - ch.root) % 12 + 12) % 12)) return m; }
-    return n + dir * 3;
-  }
+  const leap = d => d === 0 ? 2.6 : d <= 2 ? 0 : d <= 4 ? 0.45 : d <= 7 ? 0.7 : d === 12 ? 1.4 : d < 12 ? 3 : 8;
 
-  // spans: [{beat, beats, chord}] ; returns [{beat, midi, vel, dur}]
+  // spans: [{beat, beats, chord, fifths}] ; returns [{beat, midi, vel, dur}]
+  // Each bar: the root on beat 1, chord notes on the strong beats, scale steps in between, and a last note that leads
+  // to the next root by step, or from its 5th. Half-step approaches from outside the key are now a rare bit of colour.
   function walk(spans, opts) {
-    const R = rng(opts.seed || 7), out = [];
-    let prev = MID;
-    const twoFeel = !!opts.twoFeel;
+    const R = rng(opts.seed || 7), out = [], sounding = opts.sounding || (() => []);
+    if (!spans.length) return out;
+    let first = near(spans[0].chord.bass, MID); const recent = []; // the shapes of the last few bars, so they aren't played again straight away
     for (let i = 0; i < spans.length; i++) {
-      const sp = spans[i], ch = sp.chord, nx = spans[i + 1] ? spans[i + 1].chord : spans[0].chord;
-      // land on the root (or the slash bass) close to where we are, pulling toward the middle
-      let first = near(ch.bass, prev * 0.7 + MID * 0.3);
-      const notes = [first];
-      const L = sp.beats;
-      // target for next chord
-      let tgt = near(nx.bass, first * 0.6 + MID * 0.4);
-      if (twoFeel) {
-        for (let b = 2; b < L; b += 2) notes.push(R() < 0.6 ? near((ch.root + ch.tones[2]) % 12, first) : near(ch.bass, first + (first < MID ? 12 : -12)));
-        const evs = notes.map((n, k) => ({ beat: sp.beat + k * 2, midi: n, vel: k === 0 ? 0.75 : 0.68, dur: 2 }));
-        out.push(...evs);
-        prev = notes[notes.length - 1];
-        continue;
+      const sp = spans[i], ch = sp.chord, nx = (spans[i + 1] || spans[0]).chord, L = sp.beats;
+      const pal = palette(ch, sp.fifths), same = nx.bass === ch.bass;
+      const aim = MID + (R() - 0.5) * 20, colour = R() < 0.14; // each bar leans up or down a little; about one in seven may slide in by half step
+      const tilt = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(() => R() * 1.1);
+      const roots = []; for (let n = LO; n <= HI; n++) if (pc12(n) === nx.bass) roots.push(n);
+      // best path through the bar, one beat at a time
+      let paths = new Map([[first, { c: 0, seq: [first] }]]);
+      for (let b = 1; b < L; b++) {
+        const last = b === L - 1, strongBeat = L === 4 ? b === 2 : L > 4 ? b % 2 === 0 || L === 6 && b === 3 : false;
+        const near2 = sounding(sp.beat + b), next = new Map();
+        for (let n = LO; n <= HI; n++) {
+          const p = pc12(n); let c, kind;
+          if (pal.strong.has(p)) { c = pal.strong.get(p); kind = 0; }
+          else if (pal.pass.has(p)) { c = pal.pass.get(p) + (strongBeat ? 3 : 0); kind = 1; }
+          else if (last && !same && roots.some(r => r - n === 1)) { c = colour ? -0.6 : 3.5; kind = 2; } // half step up into a new chord
+          else continue;
+          if (p === ch.bass && b < L) c += 0.35;
+          for (const q of near2) { const d = pc12(p - q); if (d === 1 || d === 11) c += p === ch.root ? 0.3 : 1.5; } // don't rub against what the piano is playing
+          c += R() * 0.9 + (b === 1 ? tilt[p] : 0) + Math.abs(n - aim) * 0.07;
+          for (const [m, o] of paths) {
+            const d = Math.abs(n - m); let t = leap(d);
+            const before = o.seq.length > 1 ? o.seq[o.seq.length - 2] : null;
+            if ((kind || o.k) && d > 2) t += 3; // passing notes are reached and left by step
+            if (before === n) t += 1.1; // no rocking back and forth
+            if (before != null && (n - m) * (m - before) < 0 && d > 4 && Math.abs(m - before) > 4) t += 1;
+            const cost = o.c + c + t, was = next.get(n);
+            if (!was || cost < was.c) next.set(n, { c: cost, seq: o.seq.concat(n), k: kind });
+          }
+        }
+        if (next.size) paths = next;
       }
-      // fill beats 2..L-1 then approach on beat L
-      let cur = first;
-      for (let b = 1; b < L - 1; b++) {
-        const remain = L - 1 - b; // beats left before approach beat
-        const dir = Math.sign(tgt - cur) || (cur < MID ? 1 : -1);
-        const dist = Math.abs(tgt - cur);
-        let n;
-        const r = R();
-        if (dist > 4 + remain * 3) n = r < 0.55 ? chordTone(ch, cur, dir) : stepFrom(ch, cur, dir); // leap toward target
-        else if (dist <= 2 && remain >= 1) n = r < 0.5 ? chordTone(ch, cur, -dir || 1) : stepFrom(ch, cur, -dir || 1); // detour
-        else n = r < 0.45 ? chordTone(ch, cur, dir) : stepFrom(ch, cur, dir);
-        if (n < LO) n += 12; if (n > HI) n -= 12;
-        notes.push(n); cur = n;
+      // where the next bar starts decides which path wins
+      let best = null;
+      for (const [m, o] of paths) for (const r of roots) {
+        const d = Math.abs(r - m); let c = o.c + leap(d) + Math.abs(r - MID) * 0.06;
+        if (d === 3 || d === 4) c += 0.3;
+        if (o.k && d > 2) c += 3;
+        if (L > 1 && o.k === 2 && r - m !== 1) c += 9;
+        const shape = o.seq.map(n => n - o.seq[0]).join(); const ago = recent.indexOf(shape); if (L > 2 && ago >= 0) c += [2.2, 1.6, 1, 0.6][ago];
+        if (!best || c < best.c) best = { c, seq: o.seq, r };
       }
-      if (L >= 2) {
-        // approach the next root: chromatic from above/below, scale step, or its dominant
-        tgt = near(nx.bass, cur);
-        let a;
-        const r = R();
-        if (tgt === cur) a = r < 0.5 ? tgt + 1 : tgt - 1;
-        else if (r < 0.5) a = tgt + (cur > tgt ? 1 : -1);
-        else if (r < 0.72) a = tgt + (cur > tgt ? 2 : -2);
-        else if (r < 0.88) a = tgt + (R() < 0.5 ? 1 : -1);
-        else a = near((nx.bass + 7) % 12, cur);
-        if (a === cur) a = tgt + (cur >= tgt ? 1 : -1);
-        if (a < LO) a += 12; if (a > HI + 3) a -= 12;
-        notes.push(a);
-      }
-      notes.forEach((n, k) => out.push({ beat: sp.beat + k, midi: n, vel: (k === 0 ? 0.74 : 0.68) + (R() - 0.5) * 0.08, dur: 1 }));
-      prev = notes[notes.length - 1];
+      best.seq.forEach((n, k) => out.push({ beat: sp.beat + k, midi: n, vel: (k === 0 ? 0.74 : 0.68) + (R() - 0.5) * 0.08, dur: 1 }));
+      first = best.r; recent.unshift(best.seq.map(n => n - best.seq[0]).join()); recent.length = Math.min(recent.length, 4);
     }
     return out;
   }
@@ -1223,7 +1232,7 @@ function Scheduler(events){ // events: {t (ctx time), fn}
         const bar = bars.find(x => x.q <= b + 1e-6 && x.q + x.len > b + 1e-6);
         const stop = Math.min(end, bar ? bar.q + bar.len : end);
         const beats = Math.max(1, Math.round(stop - b));
-        spans.push({ beat: b, beats, chord: parsed[i].chord });
+        spans.push({ beat: b, beats, chord: parsed[i].chord, fifths: opts.fifthsAt ? opts.fifthsAt(b) : null });
         b = b + beats;
         if (beats <= 0) break;
       }
@@ -1316,7 +1325,10 @@ function bandEvents(qs,qe,clk,endOfPiece){
   if(before&&(!chords.length||chords[0].beat>qs+1e-6)) chords.unshift({beat:qs,sym:before.sym});
   if(!chords.length) return [];
   const bpm=clk.bpmAt(qs);
-  const g=BandGen.generate(chords,bars,{bpm,seed:(Math.random()*1e9)|0});
+  // the bass hears the key and the notes written in the piece, so it can stay out of their way
+  const inside=sc.notes.filter(n=>!n.grace&&n.q<qe&&n.q+n.dq>qs), heard=b=>{ const a=new Set(); for(const n of inside) if(n.q<b+.45&&n.q+n.dq>b+.05) a.add(n.midi%12); return [...a]; };
+  const fifthsAt=b=>{ let k=null; for(const m of ms){ if(m.q>b+1e-6) break; k=m.key; } return k?+k.fifths:null; };
+  const g=BandGen.generate(chords,bars,{bpm,seed:(Math.random()*1e9)|0,sounding:heard,fifthsAt});
   const T=b=>{ const k=Math.floor(b+1e-9), f=b-k; const a=clk.sec(k); return f>1e-6?a+f*(clk.sec(k+1)-a):a; };
   const ev=[];
   if(endOfPiece){ const last=g.bass[g.bass.length-1]; const root=BandGen.parseChord(chords[chords.length-1].sym); const fin=last?last.midi:36;
