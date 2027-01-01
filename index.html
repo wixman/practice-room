@@ -1863,7 +1863,8 @@ $("#fileInput").onchange=async e=>{
   const isBook=f=>/\.json$/i.test(f.name)||/json/i.test(f.type);
   let books=0;
   for(const f of files.filter(isBook)){
-    try{ const n=await importBook(JSON.parse(await f.text())); ok+=n.count; books++; if(!col&&files.length===1){ S.view.list=n.col.id; S.view.sort="manual"; } }
+    try{ const d=JSON.parse(await f.text()); if(d&&d.app==="practice-room-fix"){ const k=await importFix(d); renderLibrary(); toast(k?`Repaired ${k} piece${k>1?"s":""}: swing is off again`:"Nothing needed repairing"); if(files.length===1) return; continue; }
+      const n=await importBook(d); ok+=n.count; books++; if(!col&&files.length===1){ S.view.list=n.col.id; S.view.sort="manual"; } }
     catch(err){ errs.push(`${f.name}: ${err.message}`); } }
   for(const f of files.filter(f=>!isMidi(f)&&!isBook(f))){
     try{ const xml=await fileToXML(await f.arrayBuffer(),f.name); const sc=parseScore(xml); if(!sc.notes.length) throw new Error("no notes found");
@@ -1886,6 +1887,11 @@ $("#fileInput").onchange=async e=>{
 };
 /* A book file: one collection with its exercises in book order.
    {app:"practice-room-book", version:1, title, collection, tags:[], pieces:[{title, xml, tags, bpm, swing, midi:{name,b64}}]} */
+const isOn=v=>v===true||v===1||/^(true|yes|1)$/i.test(String(v)); // a book may write true/false as text, and the text "False" means off
+/* a small repair file: {app:"practice-room-fix", books:[{collection, straight:[titles]}]} turns swing off for pieces an older import switched on by mistake */
+async function importFix(d){ const done=[]; for(const b of d.books||[]){ const c=S.collections.find(x=>x.name===b.collection); if(!c) continue; const want=new Set(b.straight||[]);
+    for(const id of c.pieceIds){ const p=pieceById(id); if(p&&want.has(p.title)&&p.settings&&p.settings.swing){ p.settings={...p.settings,swing:false}; p.updated=stamp(p.updated); done.push(p); } } }
+  if(done.length){ await DB.putMany("pieces",done); Cloud.soon(); } return done.length; }
 async function importBook(d){
   if(!d||d.app!=="practice-room-book"||!Array.isArray(d.pieces)) throw new Error("not a Practice Room book file");
   const name=d.collection||d.title||"Imported book";
@@ -1901,7 +1907,7 @@ async function importBook(d){
     if(it.unit) p.unit=String(it.unit); else delete p.unit;
     if(Array.isArray(it.comp)) p.comp=normRanges(it.comp.filter(r=>Array.isArray(r)&&r.length===2).map(r=>[+r[0],+r[1]])); else delete p.comp;
     if(Array.isArray(it.improv)) p.improv=normRanges(it.improv.filter(r=>Array.isArray(r)&&r.length===2).map(r=>[+r[0],+r[1]]));
-    p.settings={...(p.settings||{})}; if(it.bpm) p.settings.bpm=it.bpm; if(it.swing!=null) p.settings.swing=!!it.swing;
+    p.settings={...(p.settings||{})}; if(+it.bpm>0) p.settings.bpm=+it.bpm; if(it.swing!=null) p.settings.swing=isOn(it.swing);
     if(it.midi&&it.midi.b64){ p.midi=it.midi; p.midiRev=uid(); p.settings.useMidi=true; }
     if(!old){ S.pieces.push(p); c.pieceIds.push(p.id); if(!byTitle.has(p.title)) byTitle.set(p.title,p); }
     infos.push(countSections(p,null,sc)); order.push(p.id); p.updated=stamp(p.updated); done.push(p); count++;
