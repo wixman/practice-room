@@ -1355,7 +1355,10 @@ const MidiIn={ access:null, listeners:new Set(), inputs:[],
   emit(e){ if(e.on){ this.down.add(e.midi); this.sus.delete(e.midi); } else if(this.down.delete(e.midi)&&this.pedal) this.sus.add(e.midi);
     if(e.on&&S.running) S.running.notes=(S.running.notes||0)+1; for(const f of this.listeners) f(e); },
   status(s){ const pill=$("#midiPill"), txt=$("#midiText"); pill.classList.toggle("on",s==="on"); pill.classList.toggle("off",s!=="on");
-    txt.textContent= s==="on" ? (this.inputs.map(i=>i.name).join(", ")||"Keyboard connected") : s==="unsupported" ? "MIDI not available in this browser" : s==="denied" ? "MIDI access blocked" : "No keyboard"; }
+    txt.textContent= s==="on" ? (this.inputs.map(i=>i.name).join(", ")||"Keyboard connected") : s==="unsupported" ? "MIDI not available in this browser" : s==="denied" ? "MIDI access blocked" : this.canPair()?"Tap to pair piano":"No keyboard"; },
+  // the MIDIWeb browser on iPad lets a page open the system's Bluetooth MIDI pairing window; it must come straight from a tap
+  canPair(){ try{ return !!(window.midiweb&&window.midiweb.bluetoothMIDIAvailable&&typeof window.midiweb.openBluetoothMIDI==="function"); }catch(e){ return false; } },
+  pair(){ try{ return this.canPair()&&window.midiweb.openBluetoothMIDI()!==false; }catch(e){ console.warn(e); return false; } }
 };
 window.__fakeMidi=(midi,on=true,t)=>MidiIn.emit({on,midi,vel:90,t:t??performance.now()/1000}); // for testing without a keyboard
 
@@ -2922,13 +2925,13 @@ function celebrate(level){
 }
 
 /* ================= settings, latency calibration, backup ================= */
-$("#midiPill").onclick=()=>{ MidiIn.access?MidiIn.bind():MidiIn.init(); openSettings(); };
+$("#midiPill").onclick=()=>{ if(MidiIn.access&&!MidiIn.inputs.length&&MidiIn.pair()) return; MidiIn.access?MidiIn.bind():MidiIn.init(); openSettings(); };
 $("#settingsBtn").onclick=()=>openSettings();
 function openSettings(){
   const t=S.settings.thresholds;
   sheet(`<h2>Settings</h2>
-    <div class="field"><span>Keyboard</span><div class="note">${MidiIn.inputs.length?MidiIn.inputs.map(i=>esc(i.name)).join(", "):navigator.requestMIDIAccess?"No MIDI keyboard found. Pair your piano over Bluetooth MIDI, then tap Reconnect.":"This browser has no MIDI support. On iPad, open this page in a browser app that supports Web MIDI."}</div>
-      <div class="row"><button class="btn small" id="stRe" type="button">Reconnect</button></div></div>
+    <div class="field"><span>Keyboard</span><div class="note">${MidiIn.inputs.length?MidiIn.inputs.map(i=>esc(i.name)).join(", "):navigator.requestMIDIAccess?(MidiIn.canPair()?"No MIDI keyboard found. Tap Pair Bluetooth piano and choose it from the list.":"No MIDI keyboard found. Pair your piano over Bluetooth MIDI, then tap Reconnect."):"This browser has no MIDI support. On iPad, open this page in a browser app that supports Web MIDI."}</div>
+      <div class="row">${MidiIn.canPair()?`<button class="btn small" id="stPair" type="button">Pair Bluetooth piano</button>`:""}<button class="btn small" id="stRe" type="button">Reconnect</button></div></div>
     <div class="field"><span>Latency compensation</span>
       <div class="row"><input type="number" id="stLat" min="0" max="300" value="${S.settings.latency}"> <span class="note">ms subtracted from each key press. Bluetooth keyboards are usually 20–40 ms.</span></div>
       <div class="row"><button class="btn small" id="stCal" type="button">Measure it: tap along to 8 clicks</button><span class="note" id="calOut"></span></div></div>
@@ -2953,6 +2956,7 @@ function openSettings(){
     <div class="field"><span>Backup</span><div class="note">Your library lives in this browser on this device. Save a backup file now and then.</div>
       <div class="row"><button class="btn small" id="stExp" type="button">Save backup</button><button class="btn small" id="stProg" type="button" title="A small summary of your practice time, medals and best runs, to share with a teacher or with Claude">Export progress</button><label class="btn small" for="bkIn">Restore backup</label><input type="file" id="bkIn" accept=".json,application/json" hidden></div></div>
     <div class="row end"><button class="btn primary" id="stOk" type="button">Done</button></div>`);
+  if($("#stPair")) $("#stPair").onclick=()=>{ if(!MidiIn.pair()) toast("The pairing window didn't open. Try again."); };
   $("#stRe").onclick=async()=>{ await MidiIn.init(); openSettings(); };
   try{ $("#stTheme").value=localStorage.getItem("pr-theme")||"system"; }catch(e){ $("#stTheme").value="system"; } $("#stTheme").onchange=e=>setTheme(e.target.value);
   $("#stBp").value=S.settings.bandParts||"both"; $("#stMs").value=S.settings.metroSound; $("#stMb").value=S.settings.metroBeats; $("#stGr").value=S.settings.graces||"score";
